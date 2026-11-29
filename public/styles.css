@@ -807,8 +807,7 @@ label {
   overflow-x: auto;
 }
 .signature-preview-body img {
-  max-width: 260px;
-  max-height: 90px;
+  max-width: 100%;
   height: auto;
   display: block;
   margin-top: 4px;

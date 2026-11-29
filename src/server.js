@@ -17,6 +17,11 @@ import {
 import { matchTemplateForCustomer, polishEmailWithAI, renderTemplate, plainTextBodyToHtml } from './matcher.js';
 import { parseEmlBuffer, sanitizeEmailHtml } from './eml-parser.js';
 import {
+  buildNormalizedImageTag,
+  getImageDimensionsFromFile,
+  normalizeEmailImagesHtml,
+} from './image-utils.js';
+import {
   fetchRecentInboxMessages,
   isImapConfigured,
   resolveImapConfig,
@@ -343,11 +348,52 @@ export function createApp({
     return mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(name);
   }
 
+  function enrichAttachment(att) {
+    if (!att) return att;
+    if (!isImageAttachment(att) || !att.file_path) return att;
+    const dims = getImageDimensionsFromFile(att.file_path);
+    if (!dims) return att;
+    return {
+      ...att,
+      natural_width: dims.width,
+      natural_height: dims.height,
+    };
+  }
+
+  function listEnrichedAttachments() {
+    return store.listAttachments().map(enrichAttachment);
+  }
+
+  function buildAttachmentLookup(scopedAttachments = []) {
+    const byId = new Map();
+    const byCid = new Map();
+    for (const rawAtt of [...store.listAttachments(), ...scopedAttachments]) {
+      const att = enrichAttachment(rawAtt);
+      if (att?.id && att.file_path && fs.existsSync(att.file_path)) {
+        byId.set(Number(att.id), att);
+        const cleanCid = String(att.content_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
+        if (cleanCid) byCid.set(cleanCid, att);
+      }
+    }
+    const resolveFromSrc = (src = '') => {
+      const s = String(src || '').trim();
+      const attMatch = /(?:https?:\/\/[^/"']+)?\/api\/attachments\/(\d+)\/content(?:\?[^"']*)?$/i.exec(s);
+      if (attMatch) return byId.get(Number(attMatch[1])) || null;
+      const cidMatch = /^cid:(.+)$/i.exec(s);
+      if (cidMatch) return byCid.get(cidMatch[1].trim().toLowerCase()) || null;
+      return null;
+    };
+    return { byId, byCid, resolveFromSrc };
+  }
+
   function resolveAttachments(tpl, explicitIds) {
     const rawIds = Array.isArray(explicitIds) ? explicitIds : parseMultiValues(tpl?.attachment_ids || '');
     const ids = rawIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
     if (!ids.length) return [];
-    const rows = store.getAttachmentsByIds(ids).filter((a) => fs.existsSync(a.file_path));
+    const rows = store
+      .getAttachmentsByIds(ids)
+      .filter((a) => fs.existsSync(a.file_path))
+      .map(enrichAttachment);
     const byId = new Map(rows.map((r) => [Number(r.id), r]));
     return ids.map((id) => byId.get(id)).filter(Boolean);
   }
@@ -355,17 +401,17 @@ export function createApp({
   function resolvePreviewHtmlForBrowser(rawHtml = '', scopedAttachments = []) {
     const html = sanitizeEmailHtml(rawHtml);
     if (!html) return '';
-    const allAtts = scopedAttachments.length ? scopedAttachments : store.listAttachments();
-    const cidMap = new Map();
-    for (const att of [...store.listAttachments(), ...allAtts]) {
-      const cleanCid = String(att.content_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
-      if (cleanCid) cidMap.set(cleanCid, att);
-    }
-    return html.replace(/src\s*=\s*(["'])cid:([^"']+)\1/gi, (full, q, cidVal) => {
-      const hit = cidMap.get(String(cidVal || '').trim().toLowerCase());
+    const { byCid, resolveFromSrc } = buildAttachmentLookup(scopedAttachments);
+    let browserHtml = html.replace(/src\s*=\s*(["'])cid:([^"']+)\1/gi, (full, q, cidVal) => {
+      const hit = byCid.get(String(cidVal || '').trim().toLowerCase());
       if (!hit) return full;
       return `src=${q}/api/attachments/${hit.id}/content${q}`;
     });
+    browserHtml = normalizeEmailImagesHtml(browserHtml, {
+      resolveAttachment: resolveFromSrc,
+      defaultBodyMaxWidth: 560,
+    });
+    return browserHtml;
   }
 
   function rewriteHtmlCidsWithSavedAttachments(html = '', savedAttachments = []) {
@@ -392,7 +438,9 @@ export function createApp({
   }) {
     const candidateHtml = String(explicitHtml || (rendered?.hasHtmlTemplate || rendered?.hasSignatureHtml ? rendered.html : '') || '').trim();
     const referencesAppAttachment = /\/api\/attachments\/\d+\/content|src\s*=\s*["']cid:/i.test(candidateHtml);
-    const attachedImages = templateAttachments.filter((att) => isImageAttachment(att) && att.file_path && fs.existsSync(att.file_path));
+    const attachedImages = templateAttachments
+      .filter((att) => isImageAttachment(att) && att.file_path && fs.existsSync(att.file_path))
+      .map(enrichAttachment);
     const useHtml = Boolean(
       attachedImages.length > 0 ||
         (candidateHtml && (explicitHtml || rendered?.hasHtmlTemplate || rendered?.hasSignatureHtml || referencesAppAttachment))
@@ -408,17 +456,13 @@ export function createApp({
     }
 
     const inlineMap = new Map();
-    const byId = new Map();
-    const byCid = new Map();
-    for (const att of [...store.listAttachments(), ...templateAttachments]) {
-      if (att?.id && att.file_path && fs.existsSync(att.file_path)) {
-        byId.set(Number(att.id), att);
-        const cleanCid = String(att.content_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
-        if (cleanCid) byCid.set(cleanCid, att);
-      }
-    }
+    const { byId, byCid, resolveFromSrc } = buildAttachmentLookup(attachedImages);
 
     let outgoingHtml = sanitizeEmailHtml(workingHtml);
+    outgoingHtml = normalizeEmailImagesHtml(outgoingHtml, {
+      resolveAttachment: resolveFromSrc,
+      defaultBodyMaxWidth: 560,
+    });
     outgoingHtml = outgoingHtml.replace(
       /src\s*=\s*(["'])(?:https?:\/\/[^/"']+)?\/api\/attachments\/(\d+)\/content(?:\?[^"']*)?\1/gi,
       (full, q, idStr) => {
@@ -447,8 +491,15 @@ export function createApp({
         .map((att) => {
           const cid = att.content_id ? String(att.content_id).replace(/^<|>$/g, '').trim() : `att-${att.id}@cardoutreach`;
           inlineMap.set(att.id, { ...att, cid });
-          const safeAlt = String(att.original_name || 'image').replace(/"/g, '&quot;');
-          return `<p style="margin:10px 0 0;"><img src="cid:${cid}" alt="${safeAlt}" style="max-width:560px;height:auto;display:block;border-radius:4px;" /></p>`;
+          const tag = buildNormalizedImageTag({
+            src: `cid:${cid}`,
+            alt: att.original_name || 'image',
+            naturalWidth: att.natural_width,
+            naturalHeight: att.natural_height,
+            maxWidth: 560,
+            extraStyle: 'display:block;border-radius:4px;',
+          });
+          return `<p style="margin:10px 0 0;">${tag}</p>`;
         })
         .join('\n');
       outgoingHtml = `${outgoingHtml}\n<div class="co-inline-images" style="margin-top:12px;">${imgBlocks}</div>`;
@@ -2016,7 +2067,7 @@ export function createApp({
         replaced: Boolean(replaceTemplateId),
         item,
         templates: store.listTemplates(),
-        attachments: store.listAttachments(),
+        attachments: listEnrichedAttachments(),
         importedAttachments,
       });
     } catch (err) {
@@ -2073,7 +2124,35 @@ export function createApp({
         includeIps: Boolean(includeIps),
       });
       const attachments = resolveAttachments(draftTemplate);
-      const previewHtml = resolvePreviewHtmlForBrowser(rendered.html, attachments);
+      let previewHtml = resolvePreviewHtmlForBrowser(rendered.html, attachments);
+      // Include checked unembedded images identically to prepareOutgoingEmailPayload so preview size matches sent email 1:1
+      const attachedImgs = attachments.filter((a) => isImageAttachment(a));
+      const inlineAttIds = new Set();
+      if (previewHtml) {
+        const imgSrcRegex = /\/api\/attachments\/(\d+)\/content/gi;
+        let m;
+        while ((m = imgSrcRegex.exec(previewHtml)) !== null) {
+          inlineAttIds.add(Number(m[1]));
+        }
+      }
+      const unembeddedPreviewImgs = attachedImgs.filter((a) => !inlineAttIds.has(Number(a.id)));
+      if (unembeddedPreviewImgs.length) {
+        const basePreview = previewHtml || resolvePreviewHtmlForBrowser(plainTextBodyToHtml(rendered.body, resolvedMailer.smtpSettings.signature || ''), attachments);
+        const blocks = unembeddedPreviewImgs
+          .map((att) => {
+            const tag = buildNormalizedImageTag({
+              src: `/api/attachments/${att.id}/content`,
+              alt: att.original_name || 'image',
+              naturalWidth: att.natural_width,
+              naturalHeight: att.natural_height,
+              maxWidth: 560,
+              extraStyle: 'display:block;border-radius:4px;',
+            });
+            return `<p style="margin:10px 0 0;">${tag}</p>`;
+          })
+          .join('\n');
+        previewHtml = `${basePreview}\n<div class="co-inline-images" style="margin-top:12px;">${blocks}</div>`;
+      }
 
       res.json({
         customer,
@@ -2092,6 +2171,7 @@ export function createApp({
         previewHtml,
         hasHtmlTemplate: rendered.hasHtmlTemplate,
         attachments,
+        inlineImageIds: Array.from(inlineAttIds),
       });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -2127,7 +2207,7 @@ export function createApp({
 
   // Attachments
   app.get('/api/attachments', requireAuth, (_req, res) => {
-    res.json({ attachments: store.listAttachments() });
+    res.json({ attachments: listEnrichedAttachments() });
   });
 
   app.get('/api/attachments/:id/content', requireAuth, (req, res) => {
@@ -2144,14 +2224,16 @@ export function createApp({
     try {
       if (!req.file) return res.status(400).json({ error: '请选择要上传的附件文件' });
       const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
-      const item = store.createAttachment({
-        original_name: originalName,
-        stored_name: req.file.filename,
-        mime_type: req.file.mimetype,
-        size: req.file.size,
-        file_path: req.file.path,
-      });
-      res.status(201).json({ item, attachments: store.listAttachments() });
+      const item = enrichAttachment(
+        store.createAttachment({
+          original_name: originalName,
+          stored_name: req.file.filename,
+          mime_type: req.file.mimetype,
+          size: req.file.size,
+          file_path: req.file.path,
+        })
+      );
+      res.status(201).json({ item, attachments: listEnrichedAttachments() });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -2167,7 +2249,7 @@ export function createApp({
         // ignore
       }
     }
-    res.json({ ok: true, attachments: store.listAttachments(), templates: store.listTemplates() });
+    res.json({ ok: true, attachments: listEnrichedAttachments(), templates: store.listTemplates() });
   });
 
   // Send Logs

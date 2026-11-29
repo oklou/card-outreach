@@ -59,7 +59,66 @@ function plainTextToHtmlSnippet(text = '') {
 }
 
 function wrapEmailPreviewDoc(innerHtml = '') {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px 18px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",Arial,sans-serif;font-size:14px;line-height:1.65;color:#0f172a;background:#fff;word-break:break-word;}img{max-width:100%;height:auto;border-radius:4px;}a{color:#0f766e;}table{max-width:100%;border-collapse:collapse;}p{margin:0 0 10px;}</style></head><body>${innerHtml || '<p style="color:#94a3b8;">（暂无预览内容）</p>'}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;}body{padding:16px 18px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",Arial,sans-serif;font-size:14px;line-height:1.65;color:#0f172a;word-break:break-word;}.co-email-stage{min-width:600px;max-width:680px;margin:0 auto;}img{max-width:100%;height:auto;border-radius:4px;}a{color:#0f766e;}table{max-width:100%;border-collapse:collapse;}p{margin:0 0 10px;}</style></head><body><div class="co-email-stage">${innerHtml || '<p style="color:#94a3b8;">（暂无预览内容）</p>'}</div></body></html>`;
+}
+
+function buildClientImgTagHtml(att, maxWidth = 520, extraStyle = 'border-radius:6px;') {
+  const natW = Number(att?.natural_width || 0) || null;
+  const natH = Number(att?.natural_height || 0) || null;
+  const targetW = natW ? Math.min(natW, maxWidth) : maxWidth;
+  const targetH = natW && natH ? Math.max(1, Math.round((natH * targetW) / natW)) : null;
+  const sizeAttrs = targetH ? `width="${targetW}" height="${targetH}"` : `width="${targetW}"`;
+  return `<img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name || 'image')}" ${sizeAttrs} style="width:${targetW}px;max-width:100%;height:auto;${extraStyle}" />`;
+}
+
+function getEmbeddedImgWidthFromHtml(html = '', attId) {
+  const idNum = Number(attId);
+  if (!html || !idNum) return null;
+  const re = new RegExp(`<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${idNum}\\/content[^"']*["'][^>]*>`, 'i');
+  const m = re.exec(html);
+  if (!m) return null;
+  const tag = m[0];
+  const cssW = /\bstyle\s*=\s*["'][^"']*?(?:^|;|\s)width\s*:\s*(\d+)px/i.exec(tag);
+  if (cssW) return Number(cssW[1]);
+  const attrW = /\bwidth\s*=\s*["']?(\d+)/i.exec(tag);
+  if (attrW) return Number(attrW[1]);
+  const cssMaxW = /\bmax-width\s*:\s*(\d+)px/i.exec(tag);
+  if (cssMaxW) return Number(cssMaxW[1]);
+  return null;
+}
+
+function updateEmbeddedImgWidthInTextarea(textareaId, attId, newWidth) {
+  const ta = $(textareaId);
+  const w = Math.max(40, Math.min(1200, Math.round(Number(newWidth) || 0)));
+  if (!ta || !w) return false;
+  const att = state.attachments.find((a) => a.id === Number(attId));
+  const natW = Number(att?.natural_width || 0) || null;
+  const natH = Number(att?.natural_height || 0) || null;
+  const h = natW && natH ? Math.max(1, Math.round((natH * w) / natW)) : null;
+
+  const re = new RegExp(`<img\\b([^>]*src=["'][^"']*\\/api\\/attachments\\/${Number(attId)}\\/content[^"']*["'][^>]*)>`, 'gi');
+  let changed = false;
+  ta.value = ta.value.replace(re, (_, rawAttrs) => {
+    changed = true;
+    const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rawAttrs);
+    const rawStyle = styleMatch ? styleMatch[1] ?? styleMatch[2] ?? '' : '';
+    const styleParts = rawStyle
+      .split(';')
+      .map((s) => s.trim())
+      .filter((s) => s && !/^(?:width|max-width|height|max-height)\s*:/i.test(s));
+    styleParts.unshift(`width:${w}px`, 'max-width:100%', 'height:auto');
+
+    const cleanedAttrs = rawAttrs
+      .replace(/\s*\/\s*$/, '')
+      .replace(/\bstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .trim();
+
+    const sizeAttrs = h ? `width="${w}" height="${h}"` : `width="${w}"`;
+    return `<img ${cleanedAttrs} ${sizeAttrs} style="${styleParts.join(';')};" />`;
+  });
+  return changed;
 }
 
 function insertHtmlIntoEditor(textareaId, snippet) {
@@ -727,12 +786,10 @@ function refreshComposePreviewFrame() {
   const checkedImages = state.attachments.filter((a) => checkedAttIds.has(a.id) && isImageMime(a.mime_type, a.original_name));
   const unembeddedImages = checkedImages.filter((a) => !previewInner.includes(`/api/attachments/${a.id}/content`));
   if (unembeddedImages.length) {
-    previewInner += `<div style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;"><div style="font-size:12px;color:#64748b;margin-bottom:8px;">🖼️ 随信附带图片附件预览 (${unembeddedImages.length})：</div><div style="display:flex;flex-wrap:wrap;gap:10px;">${unembeddedImages
-      .map(
-        (img) =>
-          `<div style="border:1px solid #e2e8f0;border-radius:8px;padding:6px;background:#f8fafc;text-align:center;"><img src="/api/attachments/${img.id}/content" style="max-width:180px;max-height:120px;display:block;margin:0 auto 4px;" /><div style="font-size:11px;color:#475569;">${escapeHtml(img.original_name)}</div></div>`
-      )
-      .join('')}</div></div>`;
+    const blocks = unembeddedImages
+      .map((img) => `<p style="margin:10px 0 0;">${buildClientImgTagHtml(img, 560, 'display:block;border-radius:4px;')}</p>`)
+      .join('\n');
+    previewInner += `\n<div class="co-inline-images" style="margin-top:12px;">${blocks}</div>`;
   }
   frame.srcdoc = wrapEmailPreviewDoc(previewInner);
 }
@@ -1057,7 +1114,7 @@ function embedAttachmentImageIntoTemplate(attId) {
     syncPlainTextToTemplateHtml(true);
   }
   setTemplateEditorMode('html');
-  const imgTag = `\n<p><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name)}" style="max-width:560px;height:auto;border-radius:6px;" /></p>\n`;
+  const imgTag = `\n<p>${buildClientImgTagHtml(att, 520, 'border-radius:6px;')}</p>\n`;
   insertHtmlIntoEditor('tpl-html', imgTag);
   updateTplHtmlBadge();
   scheduleTemplatePreview(50);
@@ -1107,20 +1164,10 @@ async function refreshTemplatePreview() {
       sigStatus.innerHTML = `⚠️ 当前选定发件邮箱（${escapeHtml(senderText)}）尚未填写签名，<code>{{sender_signature}}</code> 当前解析为空；请前往「多发件邮箱管理」或「设置」上传签名图片/联系方式，或直接点击上方「🖼️ 插入图片到正文」。`;
     }
 
-    let previewInner = res.previewHtml || plainTextToHtmlSnippet(res.body || '');
+    const previewInner = res.previewHtml || plainTextToHtmlSnippet(res.body || '');
     const atts = res.attachments || [];
-    const imgAtts = atts.filter((a) => isImageMime(a.mime_type, a.original_name));
-    const unembeddedImgs = imgAtts.filter((a) => !previewInner.includes(`/api/attachments/${a.id}/content`));
-    if (unembeddedImgs.length) {
-      previewInner += `<div style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;"><div style="font-size:12px;color:#64748b;margin-bottom:8px;">🖼️ 已勾选附带的图片附件 (${unembeddedImgs.length})：</div><div style="display:flex;flex-wrap:wrap;gap:10px;">${unembeddedImgs
-        .map(
-          (img) =>
-            `<div style="border:1px solid #e2e8f0;border-radius:8px;padding:6px;background:#f8fafc;text-align:center;"><img src="/api/attachments/${img.id}/content" style="max-width:180px;max-height:120px;display:block;margin:0 auto 4px;" /><div style="font-size:11px;color:#475569;">${escapeHtml(
-              img.original_name
-            )}</div></div>`
-        )
-        .join('')}</div></div>`;
-    }
+    const manualHtml = $('tpl-html')?.value || '';
+    const inlineSet = new Set(Array.isArray(res.inlineImageIds) ? res.inlineImageIds : []);
 
     frame.srcdoc = wrapEmailPreviewDoc(previewInner);
 
@@ -1130,21 +1177,56 @@ async function refreshTemplatePreview() {
       attStrip.innerHTML = atts
         .map((a) => {
           const isImg = isImageMime(a.mime_type, a.original_name);
-          const embedded = previewInner.includes(`/api/attachments/${a.id}/content`);
+          const embedded = inlineSet.has(Number(a.id)) || manualHtml.includes(`/api/attachments/${a.id}/content`);
+          const curW = isImg ? getEmbeddedImgWidthFromHtml(manualHtml, a.id) : null;
+          const natInfo = isImg && a.natural_width && a.natural_height ? `原图 ${a.natural_width}×${a.natural_height}` : '';
+          const sizePresets = [180, 260, 320, 480, 560];
           return `
-            <div class="att-thumb-card">
+            <div class="att-thumb-card" style="flex-wrap:wrap;">
               ${isImg ? `<img src="/api/attachments/${a.id}/content" class="att-thumb-img" alt="" />` : '<span>📎</span>'}
               <div>
                 <div class="bold">${escapeHtml(a.original_name)}</div>
-                <div class="muted" style="font-size:0.75rem;">${isImg ? (embedded ? '已内嵌在正文中' : '图片附件') : '文档附件'}</div>
+                <div class="muted" style="font-size:0.75rem;">${
+                  isImg
+                    ? `${embedded ? `已内嵌在正文${curW ? ` · 实际宽度 ${curW}px` : ''}` : '图片附件（文末自动内联，与预览 1:1 一致）'}${natInfo ? ` · ${natInfo}` : ''}`
+                    : '文档附件'
+                }</div>
               </div>
-              ${isImg && !embedded ? `<button type="button" class="btn btn-sm btn-outline preview-embed-btn" data-att-id="${a.id}">嵌入正文</button>` : ''}
+              ${
+                isImg && embedded && manualHtml.includes(`/api/attachments/${a.id}/content`)
+                  ? `<div class="btn-row" style="gap:4px;margin-left:auto;">
+                      ${sizePresets
+                        .map(
+                          (pw) =>
+                            `<button type="button" class="btn btn-sm ${curW === pw ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${pw}" style="padding:2px 6px;font-size:0.72rem;">${pw}px</button>`
+                        )
+                        .join('')}
+                      ${
+                        a.natural_width
+                          ? `<button type="button" class="btn btn-sm ${curW === a.natural_width ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${a.natural_width}" style="padding:2px 6px;font-size:0.72rem;">原宽(${a.natural_width}px)</button>`
+                          : ''
+                      }
+                    </div>`
+                  : ''
+              }
+              ${isImg && !embedded ? `<button type="button" class="btn btn-sm btn-outline preview-embed-btn" data-att-id="${a.id}">嵌入正文指定位置</button>` : ''}
             </div>
           `;
         })
         .join('');
       attStrip.querySelectorAll('.preview-embed-btn').forEach((btn) => {
         btn.addEventListener('click', () => embedAttachmentImageIntoTemplate(Number(btn.dataset.attId)));
+      });
+      attStrip.querySelectorAll('.tpl-img-resize-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const aid = Number(btn.dataset.attId);
+          const w = Number(btn.dataset.width);
+          if (updateEmbeddedImgWidthInTextarea('tpl-html', aid, w)) {
+            updateTplHtmlBadge();
+            scheduleTemplatePreview(30);
+            showToast(`已调整图片发送宽度为 ${w}px（预览与实收邮件一致），记得点击「保存模板与绑定」`, 'success');
+          }
+        });
       });
     } else {
       attStrip.classList.add('hidden');
@@ -2134,10 +2216,7 @@ function bindEvents() {
       if (!$('compose-html').value.trim()) {
         $('compose-html').value = plainTextToHtmlSnippet($('compose-body').value);
       }
-      insertHtmlIntoEditor(
-        'compose-html',
-        `\n<p><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name)}" style="max-width:560px;height:auto;border-radius:6px;" /></p>\n`
-      );
+      insertHtmlIntoEditor('compose-html', `\n<p>${buildClientImgTagHtml(att, 520, 'border-radius:6px;')}</p>\n`);
       setComposeViewMode('preview');
       showToast(`已插入图片「${att.original_name}」到邮件内容`, 'success');
     } catch (err) {
@@ -2246,9 +2325,7 @@ function bindEvents() {
       if (!$('tpl-html').value.trim()) {
         syncPlainTextToTemplateHtml(true);
       }
-      const sigTag = `\n<p style="margin-top:8px;"><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(
-        att.original_name
-      )}" style="max-width:320px;height:auto;display:block;border-radius:4px;" /></p>\n`;
+      const sigTag = `\n<p style="margin-top:8px;">${buildClientImgTagHtml(att, 300, 'display:block;border-radius:4px;')}</p>\n`;
       $('tpl-html').value = `${$('tpl-html').value.trimEnd()}${sigTag}`;
       updateTplHtmlBadge();
       setTemplateEditorMode('html');
@@ -2726,10 +2803,7 @@ function bindEvents() {
     if (!file) return;
     try {
       const att = await uploadImageAttachment(file);
-      insertHtmlIntoEditor(
-        'snd-signature',
-        `\n<div style="margin-top:6px;"><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name)}" style="max-width:220px;height:auto;" /></div>`
-      );
+      insertHtmlIntoEditor('snd-signature', `\n<div style="margin-top:6px;">${buildClientImgTagHtml(att, 220, 'display:block;')}</div>`);
       if ($('snd-signature-preview')) {
         $('snd-signature-preview').innerHTML = signatureToPreviewHtml($('snd-signature').value);
       }
@@ -2746,10 +2820,7 @@ function bindEvents() {
     if (!file) return;
     try {
       const att = await uploadImageAttachment(file);
-      insertHtmlIntoEditor(
-        'set-signature',
-        `\n<div style="margin-top:6px;"><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name)}" style="max-width:220px;height:auto;" /></div>`
-      );
+      insertHtmlIntoEditor('set-signature', `\n<div style="margin-top:6px;">${buildClientImgTagHtml(att, 220, 'display:block;')}</div>`);
       if ($('set-signature-preview')) {
         $('set-signature-preview').innerHTML = signatureToPreviewHtml($('set-signature').value);
       }

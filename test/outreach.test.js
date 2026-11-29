@@ -1055,6 +1055,67 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     assert.ok(!reEmbedCall.html.includes(`/api/attachments/${sigAttId}/content`));
     assert.equal(reEmbedCall.inlineAttachments.length, 1);
     assert.equal(reEmbedCall.inlineAttachments[0].id, newSigAttId);
+
+    // Verify natural image dimension extraction & 1:1 preview vs outgoing email sizing normalization
+    const bigPng = Buffer.alloc(32);
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).copy(bigPng, 0);
+    bigPng.write('IHDR', 12, 'ascii');
+    bigPng.writeUInt32BE(1200, 16);
+    bigPng.writeUInt32BE(400, 20);
+    const attFdBig = new FormData();
+    attFdBig.append('file', new Blob([bigPng], { type: 'image/png' }), 'banner_1200x400.png');
+    const upBigRes = await fetch(`${baseUrl}/api/attachments`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: attFdBig,
+    });
+    assert.equal(upBigRes.status, 201);
+    const bigItem = (await upBigRes.json()).item;
+    assert.equal(bigItem.natural_width, 1200);
+    assert.equal(bigItem.natural_height, 400);
+
+    // Check legacy max-width:300px in HTML normalizes identically to width="300" height="100" in BOTH preview & sent mail
+    const sizePreviewRes = await fetch(`${baseUrl}/api/templates/preview`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        subject_template: 'Size match',
+        body_template: 'Hi {{greeting_name}}',
+        html_template: `<p>Hi {{greeting_name}}</p><p><img src="/api/attachments/${bigItem.id}/content" style="max-width:300px;height:auto;" /></p>`,
+        attachment_ids: String(bigItem.id),
+        customerId: targets[0].id,
+      }),
+    });
+    assert.equal(sizePreviewRes.status, 200);
+    const sizePreviewJson = await sizePreviewRes.json();
+    assert.match(sizePreviewJson.previewHtml, /width="300" height="100"/);
+    assert.match(sizePreviewJson.previewHtml, /style="[^"]*width:300px/);
+    assert.match(sizePreviewJson.previewHtml, /style="[^"]*max-width:100%/);
+    assert.match(sizePreviewJson.previewHtml, /style="[^"]*height:auto/);
+
+    const sizeTpl = store.createTemplate({
+      name: '1:1 Dimension Sync Template',
+      subject_template: 'Size match',
+      body_template: 'Hi {{greeting_name}}',
+      html_template: `<p>Hi {{greeting_name}}</p><p><img src="/api/attachments/${bigItem.id}/content" style="max-width:300px;height:auto;" /></p>`,
+      attachment_ids: String(bigItem.id),
+    });
+    const sizeSendRes = await fetch(`${baseUrl}/api/send/single`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerId: targets[0].id,
+        templateId: sizeTpl.id,
+        senderId: sndJson.sender.id,
+        enrollFollowup: false,
+      }),
+    });
+    assert.equal(sizeSendRes.status, 200);
+    const sizeSent = sentCalls[sentCalls.length - 1];
+    assert.match(sizeSent.html, /width="300" height="100"/);
+    assert.match(sizeSent.html, /style="[^"]*width:300px/);
+    assert.match(sizeSent.html, /style="[^"]*max-width:100%/);
+    assert.match(sizeSent.html, /style="[^"]*height:auto/);
   } finally {
     server.close();
     store.close();
