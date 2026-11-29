@@ -747,8 +747,8 @@ function renderAttachmentCheckboxes(containerId, selectedIds = new Set()) {
       <label class="checkbox-inline" style="background:#f8fafc;border:1px solid var(--border);padding:5px 10px;border-radius:8px;gap:8px;">
         <input type="checkbox" value="${a.id}" ${selectedIds.has(a.id) ? 'checked' : ''} />
         ${isImg ? `<img src="/api/attachments/${a.id}/content" alt="" style="width:26px;height:26px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;" />` : '<span>📎</span>'}
-        <span>${escapeHtml(a.original_name)}</span>
-        ${allowEmbed && isImg ? `<button type="button" class="btn btn-sm btn-outline embed-img-btn" data-att-id="${a.id}" style="padding:2px 7px;font-size:0.74rem;">嵌入正文</button>` : ''}
+        <span>${escapeHtml(a.original_name)}${isImg ? ' <span class="muted small">(内嵌正文图)</span>' : ''}</span>
+        ${allowEmbed && isImg ? `<button type="button" class="btn btn-sm btn-outline embed-img-btn" data-att-id="${a.id}" style="padding:2px 7px;font-size:0.74rem;">调整排版位置</button>` : ''}
       </label>`;
     })
     .join('');
@@ -2206,6 +2206,33 @@ function bindEvents() {
       renderAttachmentCheckboxes('tpl-attachment-checks', checked);
       renderAttachmentLibrary();
       embedAttachmentImageIntoTemplate(att.id);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  $('tpl-insert-sig-image-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const att = await uploadImageAttachment(file);
+      const checked = new Set(getCheckedAttachmentIds('tpl-attachment-checks'));
+      checked.add(att.id);
+      renderAttachmentCheckboxes('tpl-attachment-checks', checked);
+      renderAttachmentLibrary();
+      if (!$('tpl-html').value.trim()) {
+        syncPlainTextToTemplateHtml(true);
+      }
+      const sigTag = `\n<p style="margin-top:8px;"><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(
+        att.original_name
+      )}" style="max-width:320px;height:auto;display:block;border-radius:4px;" /></p>\n`;
+      $('tpl-html').value = `${$('tpl-html').value.trimEnd()}${sigTag}`;
+      updateTplHtmlBadge();
+      setTemplateEditorMode('html');
+      scheduleTemplatePreview(40);
+      showToast(`已将签名图片「${att.original_name}」追加到模板底部，记得保存模板`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {

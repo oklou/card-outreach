@@ -336,11 +336,20 @@ export function createApp({
 
   const batchJobs = new Map();
 
+  function isImageAttachment(att) {
+    if (!att) return false;
+    const mime = String(att.mime_type || '').toLowerCase();
+    const name = String(att.original_name || att.filename || '').toLowerCase();
+    return mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(name);
+  }
+
   function resolveAttachments(tpl, explicitIds) {
     const rawIds = Array.isArray(explicitIds) ? explicitIds : parseMultiValues(tpl?.attachment_ids || '');
     const ids = rawIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
     if (!ids.length) return [];
-    return store.getAttachmentsByIds(ids).filter((a) => fs.existsSync(a.file_path));
+    const rows = store.getAttachmentsByIds(ids).filter((a) => fs.existsSync(a.file_path));
+    const byId = new Map(rows.map((r) => [Number(r.id), r]));
+    return ids.map((id) => byId.get(id)).filter(Boolean);
   }
 
   function resolvePreviewHtmlForBrowser(rawHtml = '', scopedAttachments = []) {
@@ -383,12 +392,17 @@ export function createApp({
   }) {
     const candidateHtml = String(explicitHtml || (rendered?.hasHtmlTemplate || rendered?.hasSignatureHtml ? rendered.html : '') || '').trim();
     const referencesAppAttachment = /\/api\/attachments\/\d+\/content|src\s*=\s*["']cid:/i.test(candidateHtml);
-    const useHtml = Boolean(candidateHtml && (explicitHtml || rendered?.hasHtmlTemplate || rendered?.hasSignatureHtml || referencesAppAttachment));
+    const attachedImages = templateAttachments.filter((att) => isImageAttachment(att) && att.file_path && fs.existsSync(att.file_path));
+    const useHtml = Boolean(
+      attachedImages.length > 0 ||
+        (candidateHtml && (explicitHtml || rendered?.hasHtmlTemplate || rendered?.hasSignatureHtml || referencesAppAttachment))
+    );
 
-    let workingHtml = candidateHtml;
     if (!useHtml) {
       return { html: '', inlineAttachments: [] };
     }
+
+    let workingHtml = candidateHtml;
     if (!workingHtml && finalBody) {
       workingHtml = plainTextBodyToHtml(finalBody, senderSignature);
     }
@@ -425,6 +439,20 @@ export function createApp({
       }
       return full;
     });
+
+    // Any image attached to the template/email that isn't manually placed in HTML is auto-embedded inline at the end (e.g. signature banner / product showcase) instead of sent as a plain paperclip attachment
+    const unembeddedImages = attachedImages.filter((att) => !inlineMap.has(att.id));
+    if (unembeddedImages.length) {
+      const imgBlocks = unembeddedImages
+        .map((att) => {
+          const cid = att.content_id ? String(att.content_id).replace(/^<|>$/g, '').trim() : `att-${att.id}@cardoutreach`;
+          inlineMap.set(att.id, { ...att, cid });
+          const safeAlt = String(att.original_name || 'image').replace(/"/g, '&quot;');
+          return `<p style="margin:10px 0 0;"><img src="cid:${cid}" alt="${safeAlt}" style="max-width:560px;height:auto;display:block;border-radius:4px;" /></p>`;
+        })
+        .join('\n');
+      outgoingHtml = `${outgoingHtml}\n<div class="co-inline-images" style="margin-top:12px;">${imgBlocks}</div>`;
+    }
 
     return {
       html: outgoingHtml,

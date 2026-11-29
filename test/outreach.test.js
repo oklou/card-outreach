@@ -756,7 +756,7 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     defaultCrmDbPath: crmDbPath,
     mailerImpl: {
       verifySmtpConnection: async () => ({ ok: true }),
-      sendOutreachEmail: async ({ settings, to, cc, subject, text, inReplyTo, references, dryRun }) => {
+      sendOutreachEmail: async ({ settings, to, cc, subject, text, html, attachments, inlineAttachments, inReplyTo, references, dryRun }) => {
         if (dryRun) return { status: 'simulated', messageId: 'sim-track' };
         const msgId = `<track-${sentCalls.length + 1}@zep-tech.net>`;
         sentCalls.push({
@@ -765,6 +765,9 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
           cc: cc || [],
           subject,
           text,
+          html: html || '',
+          attachments: attachments || [],
+          inlineAttachments: inlineAttachments || [],
           inReplyTo: inReplyTo || '',
           references: references || '',
           messageId: msgId,
@@ -949,6 +952,42 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     const usAfterFu = store.getFollowup(usFu.id);
     assert.equal(usAfterFu.current_round, 1);
     assert.equal(usAfterFu.status, 'active');
+
+    // Verify plain-text template with attached signature/product image automatically embeds it inline (cid:) instead of sending as plain attachment
+    const sigPng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const attFd = new FormData();
+    attFd.append('file', new Blob([sigPng], { type: 'image/png' }), 'zep_signature_banner.png');
+    const upRes = await fetch(`${baseUrl}/api/attachments`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: attFd,
+    });
+    assert.equal(upRes.status, 201);
+    const sigAttId = (await upRes.json()).item.id;
+
+    const plainTplWithImg = store.createTemplate({
+      name: 'Plain Text Template + Checked Signature Image',
+      subject_template: 'Offer for {{company_or_team}}',
+      body_template: 'Dear {{greeting_name}},\n\nBest regards,\nKanran Hu',
+      html_template: '',
+      attachment_ids: String(sigAttId),
+    });
+
+    const singleImgRes = await fetch(`${baseUrl}/api/send/single`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerId: targets[0].id,
+        templateId: plainTplWithImg.id,
+        senderId: sndJson.sender.id,
+        enrollFollowup: false,
+      }),
+    });
+    assert.equal(singleImgRes.status, 200);
+    const imgSendCall = sentCalls[sentCalls.length - 1];
+    assert.match(imgSendCall.html, new RegExp(`cid:att-${sigAttId}@cardoutreach`));
+    assert.equal(imgSendCall.inlineAttachments.length, 1);
+    assert.equal(imgSendCall.inlineAttachments[0].id, sigAttId);
   } finally {
     server.close();
     store.close();
