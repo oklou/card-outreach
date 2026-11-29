@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <title>CardOutreach · 智能客户分析与多邮箱开发信平台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Login Screen (模仿 CardCRM) -->
+  <div class="login-screen hidden" id="login-screen">
+    <form class="card login-card" id="login-form">
+      <div class="login-brand">
+        <div class="brand-icon">✉️</div>
+        <div>
+          <div class="brand-name">CardOutreach</div>
+          <div class="brand-sub">AI 客户分析与开发信控制平台</div>
+        </div>
+      </div>
+      <div class="banner error hidden" id="login-error" style="margin:0;"></div>
+      <label>登录账号 / 邮箱
+        <input type="text" name="email" placeholder="例如：kanranhu@zep-tech.net" autocomplete="username" required />
+      </label>
+      <label>登录密码
+        <input type="password" name="password" placeholder="请输入密码" autocomplete="current-password" required />
+      </label>
+      <button type="submit" class="btn btn-primary" id="login-submit-btn">登录系统</button>
+    </form>
+  </div>
+
+  <div class="app-shell hidden" id="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">✉️</div>
+        <div>
+          <div class="brand-name">CardOutreach</div>
+          <div class="brand-sub">AI 客户分析与开发信控制台</div>
+        </div>
+      </div>
+
+      <nav class="side-nav">
+        <button class="nav-item active" data-tab="analysis">
+          <span>🧠</span><span>客户分析库</span>
+          <span class="badge" id="nav-analysis-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="outreach">
+          <span>🎯</span><span>开发信发送</span>
+          <span class="badge" id="nav-cust-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="followups">
+          <span>🔁</span><span>定时跟踪回复</span>
+          <span class="badge" id="nav-followup-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="templates">
+          <span>📝</span><span>开发信模板库</span>
+          <span class="badge" id="nav-tpl-count">0</span>
+        </button>
+        <button class="nav-item admin-only" data-tab="senders">
+          <span>📮</span><span>多发件邮箱</span>
+          <span class="badge" id="nav-sender-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="logs">
+          <span>📬</span><span>发送记录</span>
+          <span class="badge" id="nav-log-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span>⚙️</span><span>大模型与设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-box">
+          <div class="user-info-line">
+            <span id="sidebar-user-name">未登录</span>
+            <span class="mini-tag" id="sidebar-user-role"></span>
+          </div>
+          <div class="user-btn-row">
+            <button type="button" class="btn btn-sm btn-outline" id="open-pwd-btn">改密</button>
+            <button type="button" class="btn btn-sm btn-outline" id="sidebar-logout-btn">退出</button>
+          </div>
+        </div>
+        <div class="status-card">
+          <div class="status-line"><span class="dot" id="crm-dot"></span><span>CardCRM 原库</span></div>
+          <div class="muted small" id="crm-status-text">检测中...</div>
+        </div>
+        <div class="status-card">
+          <div class="status-line"><span class="dot" id="ai-dot"></span><span>大模型分析引擎</span></div>
+          <div class="muted small" id="ai-status-text">未配置 Key（可用规则引擎）</div>
+        </div>
+        <div class="status-card">
+          <div class="status-line"><span class="dot" id="smtp-dot"></span><span>发件邮箱通道</span></div>
+          <div class="muted small" id="smtp-status-text">未配置</div>
+        </div>
+        <div class="mini-stats">
+          <div>今日实发：<strong id="stat-today">0</strong></div>
+          <div>累计发送：<strong id="stat-total-sent">0</strong></div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="mobile-header">
+        <div class="mobile-brand">
+          <span>✉️</span>
+          <span class="mobile-title" id="mobile-title">客户分析库</span>
+        </div>
+        <div class="mobile-pills">
+          <span class="pill" id="mobile-crm-pill">CRM</span>
+          <span class="pill" id="mobile-smtp-pill">SMTP</span>
+          <button type="button" class="btn btn-sm btn-outline" id="mobile-logout-btn">退出</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- TAB 1: ANALYSIS DB -->
+        <section class="tab-panel active" id="tab-analysis">
+          <div class="page-head">
+            <div>
+              <h1>AI 客户备注分析与新数据库</h1>
+              <p class="muted">与 CardCRM 实时同步：新增/修改/删除联系人会自动增量入库 `analyzed_customers.db` 并匹配开发信与指定邮箱</p>
+            </div>
+            <div class="head-actions">
+              <span class="pill ok" id="crm-live-sync-pill" style="align-self:center;">🟢 实时同步中</span>
+              <a class="btn btn-outline" href="/api/analysis/export/db">💾 下载分析库 (.db)</a>
+              <a class="btn btn-outline" href="/api/analysis/export/json">📄 导出 JSON</a>
+              <button class="btn btn-outline" id="sync-force-btn">♻️ 全量重分析</button>
+              <button class="btn btn-primary" id="sync-analysis-btn">🧠 同步并用 AI 分析客户</button>
+            </div>
+          </div>
+
+          <div class="banner warn hidden" id="ai-banner">
+            <span>ℹ️ 当前未配置外部大模型 API Key，点击「同步并用 AI 分析客户」将使用内置规则引擎生成分析库；建议配置 Gemini / DeepSeek / OpenAI 以获得更精准的备注语义分析。</span>
+            <button class="btn btn-sm btn-primary admin-only" id="goto-ai-settings-btn">去配置大模型</button>
+          </div>
+
+          <div class="stats-grid" id="analysis-stats-grid">
+            <div class="stat-box"><div class="muted small">新库已分析客户</div><div class="stat-val" id="an-stat-total">0</div></div>
+            <div class="stat-box"><div class="muted small">大模型深度分析</div><div class="stat-val" id="an-stat-llm">0</div></div>
+            <div class="stat-box"><div class="muted small">A 类高意向客户</div><div class="stat-val" id="an-stat-a">0</div></div>
+            <div class="stat-box"><div class="muted small">待发送 / 已发送</div><div class="stat-val" id="an-stat-progress">0 / 0</div></div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="filter-grid">
+              <input type="search" id="an-filter-q" placeholder="搜索姓名、公司、备注、AI 摘要或识别产品..." />
+              <select id="an-filter-region">
+                <option value="">全部市场区域</option>
+                <option value="US">US 市场</option>
+                <option value="EU">EU 市场</option>
+                <option value="US & EU">US & EU 通用</option>
+                <option value="Global">Global</option>
+              </select>
+              <select id="an-filter-intent">
+                <option value="">全部意向等级</option>
+                <option value="A">A 类（高意向）</option>
+                <option value="B">B 类（中意向）</option>
+                <option value="C">C 类（待培育）</option>
+              </select>
+              <select id="an-filter-status">
+                <option value="">全部发送状态</option>
+                <option value="ready">待发送 (ready)</option>
+                <option value="sent">已发送 (sent)</option>
+                <option value="simulated">已模拟 (simulated)</option>
+                <option value="pending">待补充邮箱 (pending)</option>
+              </select>
+              <select id="an-filter-sender">
+                <option value="">全部指定发件邮箱</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="analysis-list" class="analysis-list"></div>
+        </section>
+
+        <!-- TAB 2: OUTREACH -->
+        <section class="tab-panel" id="tab-outreach">
+          <div class="page-head">
+            <div>
+              <h1>开发信安排与多邮箱发送控制</h1>
+              <p class="muted">基于客户分析库与产品分类，为每类客户匹配对应开发信并通过指定发件邮箱发送</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-outline" id="refresh-customers-btn">🔄 刷新客户列表</button>
+              <button class="btn btn-primary" id="open-batch-btn" disabled>🚀 批量匹配发送 (<span id="selected-count">0</span>)</button>
+            </div>
+          </div>
+
+          <div class="banner warn hidden" id="smtp-banner">
+            <span>⚠️ 尚未配置发件邮箱。请到「📮 多发件邮箱」添加不同业务的发件邮箱，或在预览弹窗中使用「🧪 模拟发送测试」/「本机邮箱打开」。</span>
+            <button class="btn btn-sm btn-primary admin-only" id="goto-senders-btn">去添加发件邮箱</button>
+          </div>
+
+          <div class="banner error hidden" id="crm-error-banner"></div>
+
+          <div class="card filter-card">
+            <div class="filter-grid">
+              <input type="search" id="filter-q" placeholder="搜索姓名、公司、邮箱、产品、备注..." />
+              <select id="filter-product">
+                <option value="">全部产品分类</option>
+              </select>
+              <select id="filter-region">
+                <option value="">全部 AI 区域</option>
+                <option value="US">US</option>
+                <option value="EU">EU</option>
+                <option value="US & EU">US & EU</option>
+                <option value="Global">Global</option>
+              </select>
+              <select id="filter-sender">
+                <option value="">全部指定邮箱</option>
+              </select>
+              <select id="filter-send-status">
+                <option value="">发送状态：全部</option>
+                <option value="unsent">尚未发送过</option>
+                <option value="sent">已有发送记录</option>
+              </select>
+            </div>
+            <div class="filter-grid" style="margin-top:8px;grid-template-columns:1fr 1fr 1fr;">
+              <select id="filter-contact-type">
+                <option value="">全部 CRM 客户类型</option>
+              </select>
+              <select id="filter-intent">
+                <option value="">全部意向等级</option>
+                <option value="A">A 类高意向</option>
+                <option value="B">B 类中意向</option>
+                <option value="C">C 类待培育</option>
+              </select>
+              <select id="filter-email">
+                <option value="">邮箱状态：全部</option>
+                <option value="true">仅看有邮箱</option>
+                <option value="false">缺少邮箱</option>
+              </select>
+            </div>
+            <div class="select-bar">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="select-all-cb" />
+                <span>全选当前列表</span>
+              </label>
+              <button class="btn btn-sm btn-outline" id="select-emailable-btn">仅勾选有邮箱且未发过</button>
+              <span class="muted small" id="customer-summary-text">共 0 位客户</span>
+            </div>
+          </div>
+
+          <div class="customer-list" id="customer-list"></div>
+        </section>
+
+        <!-- TAB 3: TEMPLATES -->
+        <section class="tab-panel" id="tab-templates">
+          <div class="page-head">
+            <div>
+              <h1>开发信模板与产品分类 / 指定邮箱绑定</h1>
+              <p class="muted">按 US / EU / IPS / 阀门四大产品分类配置专属开发信，并可绑定默认发件邮箱</p>
+            </div>
+            <div class="head-actions">
+              <label class="btn btn-outline admin-only" style="cursor:pointer;">
+                📥 导入 .eml 邮件模板
+                <input type="file" id="eml-import-input" accept=".eml,message/rfc822,.txt" hidden />
+              </label>
+              <button class="btn btn-primary admin-only" id="new-template-btn">➕ 新建开发信模板</button>
+            </div>
+          </div>
+
+          <div class="split-layout">
+            <div class="card">
+              <div class="card-title-row">
+                <h3>模板列表</h3>
+                <span class="muted small">优先级高者优先命中</span>
+              </div>
+              <div class="template-list" id="template-list"></div>
+            </div>
+
+            <div class="card" id="template-editor-card">
+              <div class="card-title-row">
+                <h3 id="tpl-editor-title">编辑开发信模板</h3>
+                <div class="btn-row">
+                  <label class="btn btn-sm btn-outline admin-only" style="cursor:pointer;">
+                    📥 从 .eml 填充
+                    <input type="file" id="eml-fill-input" accept=".eml,message/rfc822,.txt" hidden />
+                  </label>
+                  <button class="btn btn-sm btn-outline hidden" id="tpl-dup-btn">复制为新模板</button>
+                  <button class="btn btn-sm btn-danger hidden" id="tpl-del-btn">删除</button>
+                </div>
+              </div>
+
+              <form id="template-form" class="form-stack">
+                <input type="hidden" id="tpl-id" />
+                <div class="form-grid-2">
+                  <label>模板名称 *
+                    <input type="text" id="tpl-name" required />
+                  </label>
+                  <label>匹配优先级 (数字越大越优先)
+                    <input type="number" id="tpl-priority" value="100" />
+                  </label>
+                </div>
+
+                <div>
+                  <div class="small bold" style="margin-bottom:6px;">🎯 匹配客户产品分类（主匹配条件）</div>
+                  <div class="product-chips" id="tpl-product-chips"></div>
+                  <input type="text" id="tpl-product-kw" style="margin-top:8px;" placeholder="已选产品分类或自定义关键词（逗号分隔）" />
+                </div>
+
+                <div class="form-grid-2">
+                  <label>📮 默认指定发件邮箱（可选）
+                    <select id="tpl-default-sender">
+                      <option value="">（按邮箱绑定分类自动路由 / 使用默认邮箱）</option>
+                    </select>
+                  </label>
+                  <label>限定客户类型（可选）
+                    <select id="tpl-contact-type-select">
+                      <option value="">（不限客户类型）</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label>手动输入客户类型（可选）
+                    <input type="text" id="tpl-contact-type-custom" placeholder="留空表示不限" />
+                  </label>
+                  <label>限定标签关键词（可选）
+                    <input type="text" id="tpl-tag-kw" placeholder="例如：VIP, 展会" />
+                  </label>
+                </div>
+
+                <label>规则说明（备注）
+                  <input type="text" id="tpl-desc" />
+                </label>
+
+                <div class="checkbox-row">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="tpl-active" checked />
+                    <span>启用该模板</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="tpl-default" />
+                    <span>设为兜底默认模板</span>
+                  </label>
+                </div>
+
+                <label>邮件主题模板 *
+                  <input type="text" id="tpl-subject" required />
+                </label>
+
+                <div class="var-bar">
+                  <span class="muted small">点击插入变量：</span>
+                  <button type="button" class="var-chip" data-var="{{greeting_name}}">客户称呼</button>
+                  <button type="button" class="var-chip" data-var="{{company_or_team}}">客户公司</button>
+                  <button type="button" class="var-chip" data-var="{{needed_product_or_default}}">产品分类</button>
+                  <button type="button" class="var-chip" data-var="{{ai_hook}}">AI 备注切入点</button>
+                  <button type="button" class="var-chip" data-var="{{market_region}}">AI 市场区域</button>
+                  <button type="button" class="var-chip" data-var="{{sender_name}}">发件人</button>
+                  <button type="button" class="var-chip" data-var="{{sender_company}}">发件公司</button>
+                  <button type="button" class="var-chip" data-var="{{sender_signature}}">发件人签名</button>
+                  <label class="btn btn-sm btn-outline admin-only" style="cursor:pointer;margin-left:auto;">
+                    🖼️ 插入图片到正文
+                    <input type="file" id="tpl-insert-image-input" accept="image/*" hidden />
+                  </label>
+                </div>
+
+                <div class="editor-mode-bar">
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm btn-primary tpl-mode-btn" data-mode="text">📝 纯文本正文</button>
+                    <button type="button" class="btn btn-sm btn-outline tpl-mode-btn" data-mode="html">🎨 HTML 富文本 / 图片源码 <span class="badge" id="tpl-html-badge" style="margin-left:4px;">无</span></button>
+                  </div>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm btn-outline" id="tpl-sync-html-btn">🪄 从文本生成 HTML</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="tpl-clear-html-btn">清空 HTML</button>
+                  </div>
+                </div>
+
+                <div id="tpl-text-pane">
+                  <label>邮件正文模板 (纯文本兜底) *
+                    <textarea id="tpl-body" rows="10" required></textarea>
+                  </label>
+                </div>
+
+                <div id="tpl-html-pane" class="hidden">
+                  <label>HTML 富文本正文（支持排版、公司 Logo 图片与自定义签名；留空时发送纯文本）
+                    <textarea id="tpl-html" rows="11" placeholder="导入带图片/签名的 .eml 时会自动保存 HTML；也可点击上方「🖼️ 插入图片到正文」自动生成 <img> 标签"></textarea>
+                  </label>
+                </div>
+
+                <div class="preview-panel" id="tpl-preview-box">
+                  <div class="preview-panel-head">
+                    <div>
+                      <strong>👁️ 实时邮件效果预览（含图片与签名）</strong>
+                      <div class="muted small" id="tpl-preview-meta">正在加载预览...</div>
+                    </div>
+                    <div class="btn-row">
+                      <select id="tpl-preview-customer-select" style="width:auto;min-width:190px;padding:5px 8px;font-size:0.82rem;">
+                        <option value="">示例客户：Alexander Reece</option>
+                      </select>
+                      <button type="button" class="btn btn-sm btn-outline" id="tpl-refresh-preview-btn">🔄 刷新预览</button>
+                    </div>
+                  </div>
+                  <div class="signature-status-bar small" id="tpl-signature-status"></div>
+                  <iframe id="tpl-preview-frame" sandbox="allow-same-origin" class="email-preview-frame" title="模板效果预览"></iframe>
+                  <div id="tpl-preview-attachments" class="preview-att-strip hidden"></div>
+                </div>
+
+                <div>
+                  <div class="small bold" style="margin-bottom:6px;">默认随信附带的产品目录/图片附件（图片可直接预览或一键嵌入正文）</div>
+                  <div class="attachment-checks" id="tpl-attachment-checks"></div>
+                </div>
+
+                <div class="btn-row">
+                  <button type="submit" class="btn btn-primary">💾 保存模板与绑定</button>
+                  <button type="button" class="btn btn-outline" id="tpl-test-match-btn">🧪 用真实客户预览匹配</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px;">
+            <div class="card-title-row">
+              <h3>📎 产品目录与附件库</h3>
+              <label class="btn btn-sm btn-outline" style="cursor:pointer;">
+                ➕ 上传 PDF / 图片 / 文档
+                <input type="file" id="attachment-upload-input" hidden />
+              </label>
+            </div>
+            <div id="attachment-library" class="attachment-library"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: MULTI SENDER MAILBOXES -->
+        <section class="tab-panel" id="tab-senders">
+          <div class="page-head">
+            <div>
+              <h1>多指定发件邮箱管理</h1>
+              <p class="muted">配置多个不同业务邮箱（如 US 业务邮箱、EU 业务邮箱、IPS 专项邮箱、阀门邮箱），系统将按客户分析/模板自动路由发送</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-primary" id="new-sender-btn">➕ 新增发件邮箱</button>
+            </div>
+          </div>
+
+          <div class="split-layout">
+            <div class="card">
+              <div class="card-title-row">
+                <h3>已配置邮箱列表</h3>
+                <span class="muted small">支持多账号并行路由</span>
+              </div>
+              <div id="sender-list" class="template-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title-row">
+                <h3 id="sender-editor-title">新增指定发件邮箱</h3>
+                <button class="btn btn-sm btn-danger hidden" id="sender-del-btn">删除</button>
+              </div>
+              <form id="sender-form" class="form-stack">
+                <input type="hidden" id="snd-id" />
+                <div class="preset-bar" id="snd-preset-bar"></div>
+
+                <div class="form-grid-2">
+                  <label>邮箱别名 *（如：US 业务专用邮箱）
+                    <input type="text" id="snd-name" required placeholder="例如：US 产品线发件箱" />
+                  </label>
+                  <label>发件邮箱地址 *
+                    <input type="email" id="snd-email" required placeholder="us-sales@zep-tech.net" />
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label>SMTP 服务器 *
+                    <input type="text" id="snd-host" required placeholder="smtp.exmail.qq.com" />
+                  </label>
+                  <label>SMTP 端口
+                    <input type="number" id="snd-port" value="465" />
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label>SMTP 登录账号 *
+                    <input type="text" id="snd-user" required placeholder="通常与发件邮箱一致" />
+                  </label>
+                  <label>邮箱密码 / 授权码 *
+                    <input type="password" id="snd-pass" placeholder="编辑时留空保持原密码" />
+                  </label>
+                </div>
+
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="snd-secure" checked />
+                  <span>使用 SSL/TLS 加密连接（端口 465 勾选，587 不勾选）</span>
+                </label>
+
+                <div class="form-grid-2">
+                  <label>发件人显示名
+                    <input type="text" id="snd-sender-name" placeholder="例如：Alex | ZEP US" />
+                  </label>
+                  <label>发件公司名
+                    <input type="text" id="snd-sender-company" value="ZEP Tech" />
+                  </label>
+                </div>
+
+                <div class="form-grid-2">
+                  <label>绑定自动路由大类（逗号分隔，如：US, EU, IPS, 阀门, Zpress）
+                    <input type="text" id="snd-bound-cats" placeholder="例如：US 或 EU, 316L" />
+                  </label>
+                  <label>回复邮箱 Reply-To（可选）
+                    <input type="email" id="snd-reply-to" />
+                  </label>
+                </div>
+
+                <label>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span>该邮箱专属签名（支持文字或上传公司 Logo 图片）</span>
+                    <label class="btn btn-sm btn-outline" style="cursor:pointer;">
+                      🖼️ 上传签名图片/Logo
+                      <input type="file" id="snd-sig-img-input" accept="image/*" hidden />
+                    </label>
+                  </div>
+                  <textarea id="snd-signature" rows="3" placeholder="Tel / WhatsApp / Website 或 HTML 签名..."></textarea>
+                </label>
+                <div class="signature-preview-card">
+                  <div class="muted small" style="margin-bottom:4px;">✍️ 签名效果实时预览：</div>
+                  <div id="snd-signature-preview" class="signature-preview-body"></div>
+                </div>
+
+                <div class="checkbox-row">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="snd-active" checked />
+                    <span>启用该发件邮箱</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="snd-default" />
+                    <span>设为默认兜底邮箱</span>
+                  </label>
+                </div>
+
+                <div class="btn-row">
+                  <button type="submit" class="btn btn-primary">💾 保存发件邮箱</button>
+                  <button type="button" class="btn btn-outline hidden" id="snd-test-btn">🔌 测试此邮箱连接</button>
+                </div>
+
+                <div class="inline-input hidden" id="snd-test-send-row">
+                  <input type="email" id="snd-test-to" placeholder="输入测试收件邮箱" />
+                  <button type="button" class="btn btn-success" id="snd-send-test-btn">📤 用此邮箱发测试信</button>
+                </div>
+                <div class="muted small" id="snd-test-result"></div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 5: LOGS -->
+        <section class="tab-panel" id="tab-logs">
+          <div class="page-head">
+            <div>
+              <h1>开发信发送记录</h1>
+              <p class="muted">追踪每一封开发信的客户、匹配模板、发件指定邮箱与发送结果</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-outline" id="refresh-logs-btn">🔄 刷新记录</button>
+            </div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="filter-grid" style="grid-template-columns: 2fr 1fr;">
+              <input type="search" id="log-filter-q" placeholder="搜索客户姓名、公司、收件邮箱、发件邮箱、模板或主题..." />
+              <select id="log-filter-status">
+                <option value="">全部状态</option>
+                <option value="sent">已真实发送 (sent)</option>
+                <option value="simulated">模拟发送测试 (simulated)</option>
+                <option value="failed">发送失败 (failed)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="logs-list" class="logs-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5.5: FOLLOW-UP TRACKING -->
+        <section class="tab-panel" id="tab-followups">
+          <div class="page-head">
+            <div>
+              <h1>定时跟踪回复（原邮件线程跟进）</h1>
+              <p class="muted">在首次开发信发出后，按自定义间隔天数在原邮件基础上自动或手动发送 `Re:` 跟踪回复（保留原发件邮箱与引用记录）</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-outline" id="run-due-sim-btn">🧪 模拟发送到期跟进</button>
+              <button class="btn btn-primary" id="run-due-now-btn">🚀 立即发送全部到期跟进</button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-box"><div class="muted small">正在跟踪中</div><div class="stat-val" id="fu-stat-active">0</div></div>
+            <div class="stat-box"><div class="muted small">已到期待发</div><div class="stat-val" id="fu-stat-due" style="color:#dc2626;">0</div></div>
+            <div class="stat-box"><div class="muted small">客户已回复</div><div class="stat-val" id="fu-stat-replied" style="color:#0f766e;">0</div></div>
+            <div class="stat-box"><div class="muted small">已完成全部轮次</div><div class="stat-val" id="fu-stat-completed">0</div></div>
+          </div>
+
+          <div class="card admin-only" style="margin-bottom:16px;" id="followup-config-card">
+            <div class="card-title-row">
+              <h3>⏱️ 定期跟踪轮次与天数设置</h3>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm btn-outline" id="add-fu-step-btn">+ 增加一轮跟进</button>
+                <button type="button" class="btn btn-sm btn-primary" id="save-fu-steps-btn">💾 保存跟进规则</button>
+              </div>
+            </div>
+            <div class="checkbox-row" style="margin-bottom:12px;">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-auto-enroll" checked />
+                <span>首次开发信发送成功后自动加入定时跟踪队列</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-auto-send" />
+                <span>启用后台自动定时发送（到期后自动按间隔天数发送 `Re:` 跟踪信）</span>
+              </label>
+            </div>
+            <div id="followup-steps-list" class="form-stack"></div>
+          </div>
+
+          <div class="card filter-card">
+            <div class="filter-grid" style="grid-template-columns: 2fr 1fr 1fr;">
+              <input type="search" id="fu-filter-q" placeholder="搜索客户姓名、公司、邮箱、原邮件主题..." />
+              <select id="fu-filter-status">
+                <option value="">全部状态</option>
+                <option value="active">跟踪中 (active)</option>
+                <option value="paused">已暂停 (paused)</option>
+                <option value="replied">客户已回复 (replied)</option>
+                <option value="completed">已完成 (completed)</option>
+              </select>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-filter-due" />
+                <span>仅看已到期</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="followups-list" class="analysis-list"></div>
+        </section>
+
+        <!-- TAB 6: SETTINGS -->
+        <section class="tab-panel" id="tab-settings">
+          <div class="page-head">
+            <div>
+              <h1>大模型 (LLM) 与数据源设置</h1>
+              <p class="muted">配置用于分析客户备注的大模型接口、CardCRM 原库路径及全局兜底参数</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="card" style="margin-bottom:16px;">
+              <h3>🔐 当前登录账户</h3>
+              <p class="muted small" id="settings-current-user">-</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-outline" id="settings-change-pwd-btn">修改我的密码</button>
+                <button type="button" class="btn btn-outline" id="settings-logout-btn">退出登录</button>
+              </div>
+            </div>
+
+            <div class="card admin-only" id="users-admin-card" style="margin-bottom:16px;">
+              <h3>👤 登录账户管理（管理员 / 销售人员）</h3>
+              <p class="muted small">管理员可创建并管理销售人员登录账号，支持重置密码、停用/启用或删除账号。</p>
+              <form class="form-grid-2" id="add-user-form" style="margin-bottom:14px;">
+                <label>登录账号 / 邮箱 *
+                  <input type="text" name="email" placeholder="例如：sales1@zep-tech.net" required />
+                </label>
+                <label>姓名 / 备注名
+                  <input type="text" name="name" placeholder="例如：销售-李明" />
+                </label>
+                <label>初始密码 * (至少 6 位)
+                  <input type="password" name="password" placeholder="至少 6 位" minlength="6" required autocomplete="new-password" />
+                </label>
+                <label>账户角色
+                  <select name="role">
+                    <option value="sales">销售人员 (sales)</option>
+                    <option value="admin">管理员 (admin)</option>
+                  </select>
+                </label>
+                <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;">
+                  <button type="submit" class="btn btn-primary btn-sm">+ 添加登录账户</button>
+                </div>
+              </form>
+              <div class="users-list" id="users-list"></div>
+            </div>
+
+            <div class="card" id="cc-contacts-card" style="margin-bottom:16px;">
+              <h3>📋 可选抄送邮箱列表 (CC)</h3>
+              <p class="muted small">添加到此列表的邮箱会在发信时作为可选抄送对象；勾选「默认自动抄送」的邮箱会在每次发信和定时跟踪回复时自动添加抄送。</p>
+              <form class="form-grid-2" id="add-cc-form" style="margin-bottom:12px;">
+                <label>抄送邮箱地址 *
+                  <input type="email" name="email" placeholder="例如：manager@zep-tech.net" required />
+                </label>
+                <label>姓名 / 备注（可选）
+                  <input type="text" name="name" placeholder="例如：业务主管 / 跟单邮箱" />
+                </label>
+                <label class="checkbox-inline" style="grid-column:1 / -1;">
+                  <input type="checkbox" name="auto_check" checked />
+                  <span>默认自动勾选抄送（发信与定时跟进时自动抄送此邮箱）</span>
+                </label>
+                <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;">
+                  <button type="submit" class="btn btn-primary btn-sm">+ 添加到抄送列表</button>
+                </div>
+              </form>
+              <div class="users-list" id="cc-contacts-list"></div>
+            </div>
+
+            <form class="card form-stack admin-only" id="settings-form">
+              <h3>1. 数据库路径配置</h3>
+              <label>第一个程序 CardCRM 原库 (`crm.db`)
+                <div class="inline-input">
+                  <input type="text" id="set-crm-path" />
+                  <button type="button" class="btn btn-outline" id="test-crm-btn">测试连接</button>
+                </div>
+              </label>
+              <div class="muted small" id="test-crm-result"></div>
+
+              <label>第二个程序生成的客户分析库 (`analyzed_customers.db`)
+                <input type="text" id="set-analyzed-path" readonly />
+              </label>
+
+              <hr class="sep" />
+
+              <h3>2. 大模型 (LLM) 客户备注分析配置</h3>
+              <div class="preset-bar" id="llm-preset-bar"></div>
+              <div class="form-grid-2">
+                <label>AI 服务商
+                  <select id="set-ai-provider">
+                    <option value="none">暂不使用外部大模型（用本地规则分析）</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI / DeepSeek / 千问 / 兼容接口</option>
+                  </select>
+                </label>
+                <label>API Key
+                  <input type="password" id="set-ai-key" placeholder="留空表示保持原有 Key" />
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <label>API Base URL
+                  <input type="text" id="set-ai-base" placeholder="https://api.openai.com/v1" />
+                </label>
+                <label>模型名称
+                  <input type="text" id="set-ai-model" placeholder="gemini-2.5-flash / deepseek-chat / gpt-4o-mini" />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-outline" id="test-llm-btn">🧪 测试大模型分析</button>
+              </div>
+              <div class="muted small" id="test-llm-result"></div>
+
+              <hr class="sep" />
+
+              <h3>3. 全局兜底发件参数（当未在「多发件邮箱」中配置时使用）</h3>
+              <div class="preset-bar" id="smtp-preset-bar"></div>
+              <div class="form-grid-2">
+                <label>SMTP 服务器
+                  <input type="text" id="set-smtp-host" />
+                </label>
+                <label>端口
+                  <input type="number" id="set-smtp-port" placeholder="465" />
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <label>发件账号
+                  <input type="text" id="set-smtp-user" />
+                </label>
+                <label>密码 / 授权码
+                  <input type="password" id="set-smtp-pass" placeholder="留空保持原有" />
+                </label>
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="set-smtp-secure" checked />
+                <span>使用 SSL/TLS</span>
+              </label>
+              <div class="form-grid-2">
+                <label>默认发件人名称
+                  <input type="text" id="set-sender-name" />
+                </label>
+                <label>默认发件公司 (`{{sender_company}}`)
+                  <input type="text" id="set-sender-company" />
+                </label>
+              </div>
+              <div class="form-grid-2">
+                <label>默认发件邮箱
+                  <input type="email" id="set-sender-email" />
+                </label>
+                <label>群发间隔 (毫秒)
+                  <input type="number" id="set-send-delay" value="1500" min="0" />
+                </label>
+              </div>
+              <input type="hidden" id="set-reply-to" />
+              <label>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span>默认邮件签名（支持文字或上传公司 Logo 图片）</span>
+                  <label class="btn btn-sm btn-outline" style="cursor:pointer;">
+                    🖼️ 上传签名图片/Logo
+                    <input type="file" id="set-sig-img-input" accept="image/*" hidden />
+                  </label>
+                </div>
+                <textarea id="set-signature" rows="3" placeholder="Tel / WhatsApp / Website 或 HTML 签名..."></textarea>
+              </label>
+              <div class="signature-preview-card">
+                <div class="muted small" style="margin-bottom:4px;">✍️ 默认签名效果预览：</div>
+                <div id="set-signature-preview" class="signature-preview-body"></div>
+              </div>
+
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">💾 保存全部设置</button>
+                <button type="button" class="btn btn-outline" id="test-smtp-btn">🔌 测试全局 SMTP</button>
+              </div>
+              <div class="inline-input">
+                <input type="email" id="test-email-to" placeholder="测试收件邮箱" />
+                <button type="button" class="btn btn-success" id="send-test-email-btn">📤 发送测试邮件</button>
+              </div>
+              <div class="muted small" id="test-smtp-result"></div>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <nav class="mobile-nav">
+      <button class="mobile-nav-item active" data-tab="analysis">🧠<span>分析库</span></button>
+      <button class="mobile-nav-item" data-tab="outreach">🎯<span>发送</span></button>
+      <button class="mobile-nav-item" data-tab="templates">📝<span>模板</span></button>
+      <button class="mobile-nav-item admin-only" data-tab="senders">📮<span>邮箱</span></button>
+      <button class="mobile-nav-item" data-tab="settings">⚙️<span>设置</span></button>
+    </nav>
+  </div>
+
+  <!-- Analysis Edit Modal -->
+  <div class="modal-backdrop hidden" id="analysis-edit-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="an-edit-title">编辑客户分析与开发信安排</h3>
+        <button class="btn-icon" id="close-an-edit-btn">✕</button>
+      </div>
+      <form id="an-edit-form" class="modal-body form-stack">
+        <input type="hidden" id="an-edit-id" />
+        <div class="form-grid-2">
+          <label>市场区域
+            <select id="an-edit-region">
+              <option value="US">US</option>
+              <option value="EU">EU</option>
+              <option value="US & EU">US & EU</option>
+              <option value="Global">Global</option>
+            </select>
+          </label>
+          <label>意向等级
+            <select id="an-edit-intent">
+              <option value="A">A 类（高意向）</option>
+              <option value="B">B 类（中意向）</option>
+              <option value="C">C 类（待培育）</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label>客户角色
+            <input type="text" id="an-edit-role" />
+          </label>
+          <label>AI 识别产品（逗号分隔）
+            <input type="text" id="an-edit-products" />
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label>安排开发信模板
+            <select id="an-edit-template"></select>
+          </label>
+          <label>指定发件邮箱
+            <select id="an-edit-sender"></select>
+          </label>
+        </div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="an-edit-ips" />
+          <span>US / EU 模板附带 IPS 拓展内容</span>
+        </label>
+        <label>痛点与备注分析摘要
+          <textarea id="an-edit-summary" rows="3"></textarea>
+        </label>
+        <label>个性化英文切入点 (`{{ai_hook}}`)
+          <textarea id="an-edit-hook" rows="3"></textarea>
+        </label>
+        <div class="modal-foot" style="padding:10px 0 0;border:none;">
+          <button type="button" class="btn btn-outline" id="cancel-an-edit-btn">取消</button>
+          <button type="submit" class="btn btn-primary">💾 保存到客户分析库</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Single Email Compose Modal -->
+  <div class="modal-backdrop hidden" id="compose-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="compose-title">预览与发送开发信</h3>
+          <div class="muted small" id="compose-subtitle"></div>
+        </div>
+        <button class="btn-icon" id="close-compose-btn">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="match-banner" id="compose-match-banner"></div>
+        <div class="ai-hook-box hidden" id="compose-ai-hook-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong class="small">🧠 AI 客户备注切入点建议：</strong>
+            <button type="button" class="btn btn-sm btn-outline" id="compose-insert-hook-btn">➕ 插入到正文开头</button>
+          </div>
+          <div class="small muted" id="compose-ai-hook-text" style="margin-top:4px;"></div>
+        </div>
+        <label class="checkbox-inline hidden" id="compose-ips-wrap" style="background:#f8fafc;border:1px solid var(--border);padding:8px 12px;border-radius:10px;">
+          <input type="checkbox" id="compose-include-ips" checked />
+          <span>选择性附带 IPS 产品线拓展内容（IPS GAS / Water / FKM / 316L / 304 / IPS Valve / IPS Valve 316L）</span>
+        </label>
+        <div class="form-grid-2">
+          <label>切换开发信模板
+            <select id="compose-template-select"></select>
+          </label>
+          <label>📮 指定发件邮箱
+            <select id="compose-sender-select"></select>
+          </label>
+        </div>
+        <label>收件人邮箱
+          <input type="text" id="compose-to-email" readonly />
+        </label>
+        <div class="form-stack" style="background:#f8fafc;border:1px solid var(--border);padding:10px 12px;border-radius:10px;gap:8px;">
+          <div class="small bold">📋 抄送邮箱 (CC) — 自动勾选默认抄送对象，也可点选或新增</div>
+          <div class="attachment-checks" id="compose-cc-checks"></div>
+          <div class="inline-input">
+            <input type="text" id="compose-cc-extra" placeholder="输入额外抄送邮箱（多个用逗号分隔）" />
+            <button type="button" class="btn btn-sm btn-outline" id="compose-add-cc-btn">+ 加入抄送列表</button>
+          </div>
+        </div>
+        <label>邮件主题
+          <input type="text" id="compose-subject" />
+        </label>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+            <span class="small bold">邮件正文与签名</span>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-outline compose-mode-btn active" data-mode="edit">📝 编辑正文</button>
+              <button type="button" class="btn btn-sm btn-outline compose-mode-btn" data-mode="preview">👁️ 效果预览（含图片/签名）</button>
+              <button type="button" class="btn btn-sm btn-outline compose-mode-btn" data-mode="html">🎨 HTML 源码</button>
+              <label class="btn btn-sm btn-outline" style="cursor:pointer;">
+                🖼️ 插入图片
+                <input type="file" id="compose-insert-image-input" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn btn-sm btn-outline" id="compose-ai-polish-btn">✨ AI 个性化润色</button>
+            </div>
+          </div>
+          <div id="compose-edit-pane">
+            <textarea id="compose-body" rows="11"></textarea>
+          </div>
+          <div id="compose-preview-pane" class="hidden">
+            <iframe id="compose-preview-frame" sandbox="allow-same-origin" class="email-preview-frame" title="发件效果预览"></iframe>
+          </div>
+          <div id="compose-html-pane" class="hidden">
+            <textarea id="compose-html" rows="11" placeholder="可选：HTML 富文本内容（留空则按纯文本发送）"></textarea>
+          </div>
+        </div>
+        <div>
+          <div class="small bold" style="margin-bottom:6px;">随信附件</div>
+          <div class="attachment-checks" id="compose-attachments"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <a class="btn btn-outline" id="compose-mailto-link" href="#">📧 本机邮箱打开</a>
+        <button class="btn btn-outline" id="compose-simulate-btn">🧪 模拟发送测试</button>
+        <button class="btn btn-primary" id="compose-send-btn">🚀 通过指定邮箱发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Send Modal -->
+  <div class="modal-backdrop hidden" id="batch-modal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>批量匹配与多邮箱群发控制</h3>
+          <div class="muted small" id="batch-subtitle">按客户分析库与产品分类自动匹配开发信并路由指定发件邮箱</div>
+        </div>
+        <button class="btn-icon" id="close-batch-btn">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="form-grid-2">
+          <label>开发信模板模式
+            <select id="batch-template-select">
+              <option value="auto">🤖 按客户分析/产品分类自动匹配（推荐）</option>
+            </select>
+          </label>
+          <label>📮 发件邮箱路由模式
+            <select id="batch-sender-select">
+              <option value="auto">🤖 按分析库/模板自动路由指定邮箱（推荐）</option>
+            </select>
+          </label>
+        </div>
+        <div class="checkbox-row">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-skip-sent" checked />
+            <span>跳过已发送过的客户</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-dry-run" />
+            <span>模拟发送测试（不真实发信）</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="batch-include-ips" checked />
+            <span>US / EU 模板附带 IPS 拓展内容</span>
+          </label>
+        </div>
+        <div class="form-stack" style="background:#f8fafc;border:1px solid var(--border);padding:10px 12px;border-radius:10px;gap:8px;">
+          <div class="small bold">📋 批量发送抄送邮箱 (CC)</div>
+          <div class="attachment-checks" id="batch-cc-checks"></div>
+          <input type="text" id="batch-cc-extra" placeholder="可选：追加抄送邮箱（多个用逗号分隔）" />
+        </div>
+
+        <div class="batch-plan-list" id="batch-plan-list"></div>
+
+        <div class="batch-progress hidden" id="batch-progress">
+          <div class="progress-bar-wrap">
+            <div class="progress-bar-fill" id="batch-progress-fill" style="width:0%"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="small" id="batch-progress-text">准备中...</div>
+            <div class="btn-row" id="batch-control-btns">
+              <button type="button" class="btn btn-sm btn-outline" id="batch-pause-btn">⏸️ 暂停</button>
+              <button type="button" class="btn btn-sm btn-outline hidden" id="batch-resume-btn">▶️ 继续</button>
+              <button type="button" class="btn btn-sm btn-danger" id="batch-stop-btn">⏹️ 终止</button>
+            </div>
+          </div>
+          <div class="batch-results-list" id="batch-results-list"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" id="batch-cancel-btn">关闭</button>
+        <button class="btn btn-primary" id="batch-execute-btn">🚀 开始批量发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log Detail Modal -->
+  <div class="modal-backdrop hidden" id="log-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="log-modal-title">发送详情</h3>
+        <button class="btn-icon" id="close-log-btn">✕</button>
+      </div>
+      <div class="modal-body" id="log-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Change Own Password Modal -->
+  <div class="modal-backdrop hidden" id="password-modal">
+    <div class="modal" style="max-width:420px;">
+      <div class="modal-head">
+        <h3>🔑 修改登录密码</h3>
+        <button class="btn-icon" id="close-pwd-btn">✕</button>
+      </div>
+      <form id="password-modal-form" class="modal-body form-stack">
+        <label>原密码
+          <input type="password" name="oldPassword" required autocomplete="current-password" />
+        </label>
+        <label>新密码 (至少 6 位)
+          <input type="password" name="newPassword" minlength="6" required autocomplete="new-password" />
+        </label>
+        <div class="modal-foot" style="padding:10px 0 0;border:none;">
+          <button type="button" class="btn btn-outline" id="cancel-pwd-btn">取消</button>
+          <button type="submit" class="btn btn-primary">确认修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Import .eml Template Modal -->
+  <div class="modal-backdrop hidden" id="eml-import-modal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>📥 导入 .eml 文件为开发信模板</h3>
+          <div class="muted small" id="eml-meta-info">已解析邮件主题与正文</div>
+        </div>
+        <button class="btn-icon" id="close-eml-btn">✕</button>
+      </div>
+      <form id="eml-import-form" class="modal-body form-stack">
+        <div class="form-grid-2">
+          <label>导入方式
+            <select id="eml-import-mode">
+              <option value="replace">🔄 直接替换系统现有模板（推荐，保留原匹配规则）</option>
+              <option value="new">➕ 新建为一个独立模板</option>
+            </select>
+          </label>
+          <label id="eml-replace-wrap">选择要被替换的系统模板
+            <select id="eml-replace-target"></select>
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label>模板名称（替换时留空则保留原模板名）
+            <input type="text" id="eml-tpl-name" />
+          </label>
+          <label>匹配优先级
+            <input type="number" id="eml-tpl-priority" value="120" />
+          </label>
+        </div>
+        <div>
+          <div class="small bold" style="margin-bottom:6px;">🎯 绑定产品分类（可选，点选后自动匹配对应客户）</div>
+          <div class="product-chips" id="eml-product-chips"></div>
+          <input type="text" id="eml-tpl-products" style="margin-top:8px;" placeholder="例如：Copper US 或 IPS GAS, IPS Water（留空则不限定产品）" />
+        </div>
+        <div class="form-grid-2">
+          <label>📮 绑定指定发件邮箱（可选）
+            <select id="eml-tpl-sender"></select>
+          </label>
+          <label>限定客户类型（可选）
+            <input type="text" id="eml-tpl-contact-type" placeholder="留空表示不限" />
+          </label>
+        </div>
+        <div class="ai-hook-box hidden" id="eml-attachments-box">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="eml-import-attachments" checked />
+            <span id="eml-attachments-label">同时导入 .eml 内含附件到附件库并自动绑定到此模板</span>
+          </label>
+          <div id="eml-att-thumbs" class="preview-att-strip" style="margin-top:8px;"></div>
+        </div>
+        <label>解析出的邮件主题 *
+          <input type="text" id="eml-tpl-subject" required />
+        </label>
+        <div class="editor-mode-bar">
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary eml-view-btn" data-mode="preview">👁️ 图文与签名预览</button>
+            <button type="button" class="btn btn-sm btn-outline eml-view-btn" data-mode="text">📝 纯文本正文 *</button>
+            <button type="button" class="btn btn-sm btn-outline eml-view-btn" data-mode="html">🎨 HTML 源码</button>
+          </div>
+          <span class="muted small" id="eml-html-hint"></span>
+        </div>
+        <div id="eml-view-preview">
+          <iframe id="eml-preview-frame" sandbox="allow-same-origin" class="email-preview-frame" title=".eml 原效果预览"></iframe>
+        </div>
+        <div id="eml-view-text" class="hidden">
+          <textarea id="eml-tpl-body" rows="11" required></textarea>
+        </div>
+        <div id="eml-view-html" class="hidden">
+          <textarea id="eml-tpl-html" rows="11"></textarea>
+        </div>
+        <div class="modal-foot" style="padding:10px 0 0;border:none;">
+          <button type="button" class="btn btn-outline" id="cancel-eml-btn">取消</button>
+          <button type="button" class="btn btn-outline" id="eml-to-editor-btn">📝 填入编辑器微调</button>
+          <button type="submit" class="btn btn-primary">✅ 立即保存为开发信模板</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Follow-up Reply Preview Modal -->
+  <div class="modal-backdrop hidden" id="followup-preview-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="fu-prev-title">预览并发送跟踪回复</h3>
+          <div class="muted small" id="fu-prev-sub"></div>
+        </div>
+        <button class="btn-icon" id="close-fu-prev-btn">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <input type="hidden" id="fu-prev-id" />
+        <div class="match-banner" id="fu-prev-banner"></div>
+        <label>回复主题 (自动沿用原邮件主题 `Re:`)
+          <input type="text" id="fu-prev-subject" />
+        </label>
+        <div class="form-stack" style="background:#f8fafc;border:1px solid var(--border);padding:10px 12px;border-radius:10px;gap:8px;">
+          <div class="small bold">📋 抄送邮箱 (CC)</div>
+          <div class="attachment-checks" id="fu-cc-checks"></div>
+          <input type="text" id="fu-cc-extra" placeholder="可选：追加抄送邮箱（多个用逗号分隔）" />
+        </div>
+        <label>跟踪回复正文（含原邮件引用）
+          <textarea id="fu-prev-body" rows="13"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" id="fu-prev-cancel-btn">取消</button>
+        <button type="button" class="btn btn-outline" id="fu-prev-sim-btn">🧪 模拟发送此轮跟进</button>
+        <button type="button" class="btn btn-primary" id="fu-prev-send-btn">🚀 立即发送此轮跟踪回复</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

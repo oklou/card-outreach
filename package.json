@@ -1,0 +1,19 @@
+{
+  "name": "card-outreach",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Smart Outreach Email System reading CardCRM customer database, matching templates by customer type, and sending emails",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.0.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^6.9.16"
+  }
+}

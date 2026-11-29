@@ -1,0 +1,1536 @@
+import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { htmlToPlainText } from './eml-parser.js';
+
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password, stored) {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, origHash] = stored.split(':');
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const origBuf = Buffer.from(origHash, 'hex');
+  if (derived.length !== origBuf.length) return false;
+  return crypto.timingSafeEqual(derived, origBuf);
+}
+
+const LEGACY_V1_SEED_NAMES = [
+  'ZEP客户 · 工业卡压管件与阀门开发信',
+  'ZEP客户 · 阀门产品专项开发信',
+  'Zpress冲浪板客户 · 冲浪板与水上装备开发信',
+  '其他外贸客户 · 通用商务合作开发信',
+  '默认通用开发信（未分类客户兜底）',
+];
+
+const LEGACY_V2_SEED_NAMES = [
+  'IPS GAS · 燃气卡压管件专项开发信',
+  'IPS Water · 给排水卡压管件开发信',
+  'IPS FKM · 耐高温耐腐密封管件开发信',
+  '不锈钢卡压管件开发信 (IPS 316L / 304 / 316L / 304)',
+  '碳钢卡压管件开发信 (Carbon Steel)',
+  '铜及铜镍卡压管件开发信 (Copper US / M EU / V EU / Nickel)',
+  '工业阀门专项开发信 (IPS / 316L / Carbon Steel / Brass Valve)',
+  'Zpress冲浪板客户 · 冲浪板与水上装备开发信',
+  '默认通用开发信（未匹配产品兜底）',
+];
+
+const LEGACY_V3_SEED_NAMES = [
+  'US 产品开发信 · Copper US 美标卡压管件',
+  'EU 产品开发信 · 316L / 304 / 碳钢 / 欧标铜卡压管件',
+  'IPS 产品开发信 · US & EU 通用 IPS 卡压管道系统',
+  '阀门产品开发信 · IPS / 316L / 碳钢 / 黄铜阀门大类',
+  'Zpress冲浪板客户 · 冲浪板与水上装备开发信',
+  '默认通用开发信（未匹配产品兜底）',
+];
+
+export const US_IPS_ADDON_PARAGRAPH =
+  'Additionally, if your US projects also require Iron Pipe Size piping, we supply our US/EU universal IPS series—including IPS GAS, IPS Water, IPS FKM, IPS 316L/304, as well as IPS Valve and IPS Valve 316L—making one-stop container consolidation effortless.';
+
+export const EU_IPS_ADDON_PARAGRAPH =
+  'Additionally, should your European projects also call for Iron Pipe Size piping, we supply our US/EU universal IPS series—including IPS GAS, IPS Water, IPS FKM, IPS 316L/304, as well as IPS Valve and IPS Valve 316L—alongside our EU range.';
+
+const DEFAULT_TEMPLATES = [
+  {
+    name: 'US 产品开发信 · Copper US 美标卡压管件',
+    match_contact_type: '',
+    match_product_keywords: 'Copper US',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 120,
+    is_default: 0,
+    is_active: 1,
+    description: '第一大类（US 产品）：适用于美标铜卡压管件（Copper US）采购客户，含可选 IPS 产品线拓展介绍。',
+    subject_template: 'US-Standard Copper Press Fittings ({{needed_product_or_line}}) — Factory Supply for {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+It was a great pleasure connecting with you{{company_clause}}.
+
+We noticed your interest in {{needed_product_or_line}}. At {{sender_company}}, we manufacture US-standard copper press fittings (Copper US) engineered for North American commercial plumbing, potable water, and HVAC installations.
+
+Why US distributors & contractors work with us:
+• Precision C12200 copper construction compliant with US-profile press tooling and ASME/ASTM dimensional standards
+• Clean internal finish, EPDM sealing reliability, and full CTS inch sizing ready for fast jobsite installation
+• Factory-direct export pricing, OEM/private-label packaging, and fast sample dispatch
+
+${US_IPS_ADDON_PARAGRAPH}
+
+Would you like me to send our US Copper Press Fittings catalog and current FOB/CIF quotation for {{company_or_team}}?
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: 'EU 产品开发信 · 316L / 304 / 碳钢 / 欧标铜卡压管件',
+    match_contact_type: '',
+    match_product_keywords: '316L, 304, Carbon Steel, Copper M EU, Copper V EU, Copper Nickel',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 120,
+    is_default: 0,
+    is_active: 1,
+    description: '第二大类（EU 产品）：适用于欧标不锈钢（316L、304）、碳钢及欧标铜/铜镍管件，含可选 IPS 产品线拓展介绍。',
+    subject_template: 'European-Standard Press Fittings ({{needed_product_or_line}}) — Direct Manufacturer Quote for {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+Hope everything is going well at {{company_or_team}}!
+
+Regarding your sourcing interest in {{needed_product_or_line}}, {{sender_company}} is a specialized manufacturer supplying European-standard press-fit piping systems across Stainless Steel (316L / 304), Carbon Steel, and European Copper (M-profile, V-profile, and Copper Nickel).
+
+Key strengths of our EU press-fit range:
+• Full M-profile and V-profile compatibility tailored for European HVAC, potable water, heating, and marine applications
+• Certified 316L / 304 stainless steel, galvanized Carbon Steel, Cu-DHP copper, and marine-grade CuNi 90/10 materials
+• Strict batch inspection, competitive factory pricing, and flexible trial order quantities
+
+${EU_IPS_ADDON_PARAGRAPH}
+
+May I share our EU press fittings technical catalog and price list for {{company_or_team}}'s review?
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: 'IPS 产品开发信 · US & EU 通用 IPS 卡压管道系统',
+    match_contact_type: '',
+    match_product_keywords: 'IPS GAS, IPS Water, IPS FKM, IPS 316L, IPS 304, IPS Valve, IPS Valve 316L',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 125,
+    is_default: 0,
+    is_active: 1,
+    description: '第三大类（IPS 通用产品）：适用于 US & EU 通用的 IPS 全系列（IPS GAS、IPS Water、IPS FKM、IPS 316L、IPS 304，以及重复包含 IPS Valve、IPS Valve 316L）。',
+    subject_template: 'IPS Press-Fit Piping & Valve Systems ({{needed_product_or_line}}) for US & EU Projects — {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+Thank you for connecting with us{{company_clause}}.
+
+With reference to your demand for {{needed_product_or_line}}, {{sender_company}} manufactures a complete IPS (Iron Pipe Size) press-fit piping and valve line designed for both US and EU industrial, gas, water, and high-temperature applications—covering IPS GAS, IPS Water, IPS FKM, IPS 316L, IPS 304, IPS Valve, and IPS Valve 316L.
+
+What sets our IPS series apart:
+• Heavy-wall press reliability across gas (HNBR), potable water (EPDM), and high-temperature chemical (FKM) sealing systems
+• Matched IPS Valves and IPS 316L Valves engineered for seamless press-end integration across universal US & EU pipe sizing
+• 100% pressure-tested quality control, OEM branding support, and responsive export delivery
+
+If {{company_or_team}} is evaluating IPS suppliers, I would be glad to send our IPS piping & valve specification catalog and tailored quotation.
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '阀门产品开发信 · IPS / 316L / 碳钢 / 黄铜阀门大类',
+    match_contact_type: '',
+    match_product_keywords: 'IPS Valve, IPS Valve 316L, 316L Valve, Carbon Steel Valve, Brass Valve',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 130,
+    is_default: 0,
+    is_active: 1,
+    description: '第四大类（阀门产品）：适用于所有阀门系列（IPS Valve、IPS Valve 316L、316L Valve、Carbon Steel Valve、Brass Valve）。',
+    subject_template: 'Industrial Valves Supply ({{needed_product_or_line}}) — Direct Factory Quote for {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+Great connecting with you{{company_clause}}!
+
+Following up on your interest in {{needed_product_or_line}}, we manufacture a comprehensive line of press-end and threaded industrial valves—covering IPS Valves, IPS 316L Valves, 316L Stainless Steel Valves, Carbon Steel Valves, and Brass Valves.
+
+For {{company_or_team}}, our valve production offers:
+• 100% hydrostatic and pneumatic seal testing prior to shipment
+• Seamless compatibility with both IPS and European/US press-fit piping systems
+• Competitive factory pricing, custom laser marking, and reliable delivery schedules
+
+Could I send over our valve dimension catalog and FOB/CIF price sheet for your upcoming projects?
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: 'Zpress冲浪板客户 · 冲浪板与水上装备开发信',
+    match_contact_type: 'Zpress冲浪板客户',
+    match_product_keywords: '',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 90,
+    is_default: 0,
+    is_active: 1,
+    description: '当客户未指定管件/阀门产品且客户类型为「Zpress冲浪板客户」时自动匹配。',
+    subject_template: 'Zpress Surfboards & Water Sports Line — Wholesale & Custom Cooperation for {{company_or_team}}',
+    body_template: `Hi {{greeting_name}},
+
+Great to connect with you{{company_clause}}!
+
+We are reaching out from the Zpress surfboard team. We design and supply high-performance surfboards and water-sports gear built for durability, clean rocker profiles, and strong retail margin.
+
+What we offer partners like {{company_or_team}}:
+• Proven surfboard constructions for beginners, rental fleets, and performance riders
+• Custom graphics, private-label OEM options, and low trial order quantities
+• Reliable protective export packaging and timely seasonal restocking
+
+I would love to send you our latest Zpress lookbook and wholesale price sheet. Which board sizes or constructions are most popular with your customers right now?
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '默认通用开发信（未匹配产品兜底）',
+    match_contact_type: '',
+    match_product_keywords: '',
+    match_tag_keywords: '',
+    language: 'en',
+    priority: 10,
+    is_default: 1,
+    is_active: 1,
+    description: '当客户尚未在 CardCRM 中指定产品分类且无其他规则命中时，自动使用此兜底开发信。',
+    subject_template: 'Nice Connecting with You, {{greeting_name}} — {{sender_company}} Introduction',
+    body_template: `Dear {{greeting_name}},
+
+It was a pleasure getting your contact details{{company_clause}}.
+
+I am {{sender_name}} from {{sender_company}}. {{product_interest_sentence}}We specialize in US & EU press-fit piping systems (Copper US, European 316L/304/Carbon Steel/Copper M & V), universal IPS systems (IPS GAS, Water, FKM, 316L, 304, IPS Valve, IPS Valve 316L), and industrial valves with strict factory quality control.
+
+If {{company_or_team}} has any upcoming inquiries or would like our latest product catalog and quotation reference, simply reply to this email and I will follow up right away.
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+];
+
+function seedDefaultTemplates(db) {
+  const insert = db.prepare(`
+    INSERT INTO templates (
+      name, match_contact_type, match_product_keywords, match_tag_keywords,
+      language, priority, is_default, is_active, description, subject_template, body_template
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const t of DEFAULT_TEMPLATES) {
+      insert.run(
+        t.name,
+        t.match_contact_type,
+        t.match_product_keywords,
+        t.match_tag_keywords,
+        t.language,
+        t.priority,
+        t.is_default,
+        t.is_active,
+        t.description,
+        t.subject_template,
+        t.body_template
+      );
+    }
+  });
+  tx();
+}
+
+function sameNameList(actual, expected) {
+  return actual.length === expected.length && actual.every((name, idx) => name === expected[idx]);
+}
+
+export function initOutreachDatabase(dbPath) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      match_contact_type TEXT DEFAULT '',
+      match_product_keywords TEXT DEFAULT '',
+      match_tag_keywords TEXT DEFAULT '',
+      language TEXT DEFAULT 'en',
+      priority INTEGER DEFAULT 100,
+      is_default INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      description TEXT DEFAULT '',
+      subject_template TEXT NOT NULL,
+      body_template TEXT NOT NULL,
+      html_template TEXT DEFAULT '',
+      attachment_ids TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      original_name TEXT NOT NULL,
+      stored_name TEXT NOT NULL,
+      mime_type TEXT DEFAULT 'application/octet-stream',
+      size INTEGER DEFAULT 0,
+      file_path TEXT NOT NULL,
+      content_id TEXT DEFAULT '',
+      is_inline INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS send_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id TEXT DEFAULT '',
+      customer_id INTEGER NOT NULL,
+      customer_name TEXT DEFAULT '',
+      customer_company TEXT DEFAULT '',
+      customer_email TEXT DEFAULT '',
+      contact_type TEXT DEFAULT '',
+      needed_product TEXT DEFAULT '',
+      template_id INTEGER,
+      template_name TEXT DEFAULT '',
+      match_reason TEXT DEFAULT '',
+      subject TEXT DEFAULT '',
+      body TEXT DEFAULT '',
+      attachments_json TEXT DEFAULT '[]',
+      status TEXT NOT NULL CHECK(status IN ('sent', 'simulated', 'failed')),
+      error_message TEXT DEFAULT '',
+      message_id TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sender_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      sender_name TEXT DEFAULT '',
+      sender_company TEXT DEFAULT 'ZEP Tech',
+      reply_to TEXT DEFAULT '',
+      signature TEXT DEFAULT '',
+      smtp_host TEXT NOT NULL,
+      smtp_port INTEGER DEFAULT 465,
+      smtp_secure INTEGER DEFAULT 1,
+      smtp_user TEXT NOT NULL,
+      smtp_pass TEXT NOT NULL,
+      bound_categories TEXT DEFAULT '',
+      is_default INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      name TEXT DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'sales' CHECK(role IN ('admin', 'sales')),
+      password_hash TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      last_login_at TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS cc_contacts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT DEFAULT '',
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      note TEXT DEFAULT '',
+      auto_check INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS followup_steps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      step_order INTEGER NOT NULL,
+      delay_days INTEGER NOT NULL DEFAULT 3,
+      name TEXT DEFAULT '',
+      subject_prefix TEXT DEFAULT 'Re: ',
+      body_template TEXT NOT NULL,
+      include_quote INTEGER DEFAULT 1,
+      is_active INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS followups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL,
+      customer_name TEXT DEFAULT '',
+      customer_company TEXT DEFAULT '',
+      customer_email TEXT NOT NULL,
+      root_log_id INTEGER,
+      last_log_id INTEGER,
+      root_message_id TEXT DEFAULT '',
+      last_message_id TEXT DEFAULT '',
+      references_header TEXT DEFAULT '',
+      original_subject TEXT DEFAULT '',
+      original_body TEXT DEFAULT '',
+      original_sent_at TEXT DEFAULT '',
+      sender_account_id INTEGER,
+      sender_email TEXT DEFAULT '',
+      sender_name TEXT DEFAULT '',
+      template_id INTEGER,
+      current_round INTEGER DEFAULT 0,
+      max_rounds INTEGER DEFAULT 3,
+      custom_interval_days INTEGER,
+      next_followup_at TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'replied', 'completed', 'canceled')),
+      last_error TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_logs_customer ON send_logs(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_logs_status ON send_logs(status);
+    CREATE INDEX IF NOT EXISTS idx_logs_batch ON send_logs(batch_id);
+    CREATE INDEX IF NOT EXISTS idx_templates_type ON templates(match_contact_type);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_followups_status ON followups(status, next_followup_at);
+    CREATE INDEX IF NOT EXISTS idx_followups_customer ON followups(customer_id);
+  `);
+
+  // Safe schema migrations for existing outreach.db
+  const tplCols = db.prepare('PRAGMA table_info(templates)').all().map((c) => c.name);
+  if (!tplCols.includes('default_sender_id')) {
+    db.exec('ALTER TABLE templates ADD COLUMN default_sender_id INTEGER');
+  }
+  if (!tplCols.includes('html_template')) {
+    db.exec("ALTER TABLE templates ADD COLUMN html_template TEXT DEFAULT ''");
+  }
+  const attCols = db.prepare('PRAGMA table_info(attachments)').all().map((c) => c.name);
+  if (!attCols.includes('content_id')) {
+    db.exec("ALTER TABLE attachments ADD COLUMN content_id TEXT DEFAULT ''");
+  }
+  if (!attCols.includes('is_inline')) {
+    db.exec('ALTER TABLE attachments ADD COLUMN is_inline INTEGER DEFAULT 0');
+  }
+  const logCols = db.prepare('PRAGMA table_info(send_logs)').all().map((c) => c.name);
+  if (!logCols.includes('sender_account_id')) {
+    db.exec('ALTER TABLE send_logs ADD COLUMN sender_account_id INTEGER');
+  }
+  if (!logCols.includes('sender_account_name')) {
+    db.exec("ALTER TABLE send_logs ADD COLUMN sender_account_name TEXT DEFAULT ''");
+  }
+  if (!logCols.includes('sender_email')) {
+    db.exec("ALTER TABLE send_logs ADD COLUMN sender_email TEXT DEFAULT ''");
+  }
+  if (!logCols.includes('sent_by')) {
+    db.exec("ALTER TABLE send_logs ADD COLUMN sent_by TEXT DEFAULT ''");
+  }
+  if (!logCols.includes('followup_round')) {
+    db.exec('ALTER TABLE send_logs ADD COLUMN followup_round INTEGER DEFAULT 0');
+  }
+  if (!logCols.includes('in_reply_to')) {
+    db.exec("ALTER TABLE send_logs ADD COLUMN in_reply_to TEXT DEFAULT ''");
+  }
+  if (!logCols.includes('cc_emails')) {
+    db.exec("ALTER TABLE send_logs ADD COLUMN cc_emails TEXT DEFAULT ''");
+  }
+
+  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
+  if (userCount === 0) {
+    db.prepare(
+      'INSERT INTO users (email, name, role, password_hash, active) VALUES (?, ?, ?, ?, 1)'
+    ).run('kanranhu@zep-tech.net', '管理员', 'admin', hashPassword('62790100'));
+  }
+
+  const stepCount = db.prepare('SELECT COUNT(*) AS cnt FROM followup_steps').get().cnt;
+  if (stepCount === 0) {
+    const insStep = db.prepare(`
+      INSERT INTO followup_steps (step_order, delay_days, name, subject_prefix, body_template, include_quote, is_active)
+      VALUES (?, ?, ?, ?, ?, ?, 1)
+    `);
+    insStep.run(
+      1,
+      3,
+      '第 1 次跟踪回复（首次发送后 3 天）',
+      'Re: ',
+      `Hi {{greeting_name}},
+
+Just following up on my previous email below to make sure it didn't get buried in your inbox.
+
+If {{company_or_team}} is currently reviewing options for {{needed_product_or_default}}, I would be happy to send over our dimension chart, samples, or latest price sheet.
+
+Best regards,
+{{sender_name}}
+{{sender_company}}`
+    , 1);
+    insStep.run(
+      2,
+      7,
+      '第 2 次跟踪回复（第 1 次后 7 天）',
+      'Re: ',
+      `Dear {{greeting_name}},
+
+Wanted to check back briefly regarding {{needed_product_or_default}} for {{company_or_team}}.
+
+We can support flexible trial order quantities, fast lead times, and OEM/ODM customization. Would it be helpful if I put together a quick reference quotation for your target sizes?
+
+Best regards,
+{{sender_name}}
+{{sender_company}}`
+    , 1);
+    insStep.run(
+      3,
+      14,
+      '第 3 次礼貌收尾跟进（第 2 次后 14 天）',
+      'Re: ',
+      `Hi {{greeting_name}},
+
+I understand things can get busy—just leaving one last note on this thread in case {{company_or_team}} revisits {{needed_product_or_default}} sourcing later this quarter.
+
+Feel free to reply to this email anytime and I will be glad to assist.
+
+Best regards,
+{{sender_name}}
+{{sender_company}}`
+    , 1);
+  }
+
+  const tplCount = db.prepare('SELECT COUNT(*) AS cnt FROM templates').get().cnt;
+  if (tplCount === 0) {
+    seedDefaultTemplates(db);
+  } else {
+    const logCount = db.prepare('SELECT COUNT(*) AS cnt FROM send_logs').get().cnt;
+    const rows = db.prepare('SELECT name, match_product_keywords FROM templates ORDER BY id ASC').all();
+    const existingNames = rows.map((r) => r.name);
+    const isOldV1OrV2 =
+      sameNameList(existingNames, LEGACY_V1_SEED_NAMES) || sameNameList(existingNames, LEGACY_V2_SEED_NAMES);
+    const isOldV3WithoutIpsValves =
+      sameNameList(existingNames, LEGACY_V3_SEED_NAMES) &&
+      !String(rows[2]?.match_product_keywords || '').includes('IPS Valve');
+
+    if (logCount === 0 && (isOldV1OrV2 || isOldV3WithoutIpsValves)) {
+      db.prepare('DELETE FROM templates').run();
+      seedDefaultTemplates(db);
+    }
+  }
+
+  return new OutreachStore(db);
+}
+
+const TEMPLATE_FIELDS = [
+  'name',
+  'match_contact_type',
+  'match_product_keywords',
+  'match_tag_keywords',
+  'language',
+  'priority',
+  'is_default',
+  'is_active',
+  'description',
+  'subject_template',
+  'body_template',
+  'html_template',
+  'attachment_ids',
+  'default_sender_id',
+];
+
+export class OutreachStore {
+  constructor(db) {
+    this.db = db;
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  listTemplates({ activeOnly = false } = {}) {
+    const sql = activeOnly
+      ? 'SELECT * FROM templates WHERE is_active = 1 ORDER BY priority DESC, id ASC'
+      : 'SELECT * FROM templates ORDER BY is_active DESC, priority DESC, id ASC';
+    return this.db.prepare(sql).all();
+  }
+
+  getTemplate(id) {
+    return this.db.prepare('SELECT * FROM templates WHERE id = ?').get(Number(id));
+  }
+
+  createTemplate(data = {}) {
+    const name = String(data.name || '').trim();
+    const subject = String(data.subject_template || '').trim();
+    const htmlBody = String(data.html_template || '').trim();
+    const body = String(data.body_template || '').trim() || (htmlBody ? htmlToPlainText(htmlBody) : '');
+    if (!name) throw new Error('模板名称不能为空');
+    if (!subject) throw new Error('邮件主题模板不能为空');
+    if (!body && !htmlBody) throw new Error('邮件正文模板不能为空');
+
+    const isDefault = data.is_default ? 1 : 0;
+    const tx = this.db.transaction(() => {
+      if (isDefault) {
+        this.db.prepare('UPDATE templates SET is_default = 0').run();
+      }
+      const info = this.db
+        .prepare(`
+          INSERT INTO templates (
+            name, match_contact_type, match_product_keywords, match_tag_keywords,
+            language, priority, is_default, is_active, description,
+            subject_template, body_template, html_template, attachment_ids, default_sender_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          name,
+          String(data.match_contact_type || '').trim(),
+          String(data.match_product_keywords || '').trim(),
+          String(data.match_tag_keywords || '').trim(),
+          String(data.language || 'en').trim() || 'en',
+          Number.isFinite(Number(data.priority)) ? Number(data.priority) : 100,
+          isDefault,
+          data.is_active === false || data.is_active === 0 ? 0 : 1,
+          String(data.description || '').trim(),
+          subject,
+          body,
+          htmlBody,
+          String(data.attachment_ids || '').trim(),
+          data.default_sender_id ? Number(data.default_sender_id) : null
+        );
+      return this.getTemplate(info.lastInsertRowid);
+    });
+    return tx();
+  }
+
+  updateTemplate(id, data = {}) {
+    const existing = this.getTemplate(id);
+    if (!existing) return null;
+
+    const updates = [];
+    const values = [];
+    for (const field of TEMPLATE_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(data, field)) continue;
+      let val = data[field];
+      if (field === 'priority') val = Number.isFinite(Number(val)) ? Number(val) : existing.priority;
+      else if (field === 'is_default' || field === 'is_active') val = val ? 1 : 0;
+      else if (field === 'default_sender_id') val = val ? Number(val) : null;
+      else val = String(val ?? '').trim();
+      updates.push(`${field} = ?`);
+      values.push(val);
+    }
+
+    if (!updates.length) return existing;
+
+    const tx = this.db.transaction(() => {
+      if (data.is_default) {
+        this.db.prepare('UPDATE templates SET is_default = 0 WHERE id != ?').run(existing.id);
+      }
+      updates.push("updated_at = datetime('now', 'localtime')");
+      values.push(existing.id);
+      this.db.prepare(`UPDATE templates SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+      return this.getTemplate(existing.id);
+    });
+    return tx();
+  }
+
+  deleteTemplate(id) {
+    const existing = this.getTemplate(id);
+    if (!existing) return false;
+    this.db.prepare('DELETE FROM templates WHERE id = ?').run(existing.id);
+    return true;
+  }
+
+  // Attachments
+  listAttachments() {
+    return this.db.prepare('SELECT * FROM attachments ORDER BY id DESC').all();
+  }
+
+  getAttachment(id) {
+    return this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(Number(id));
+  }
+
+  getAttachmentsByIds(ids = []) {
+    const clean = ids.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
+    if (!clean.length) return [];
+    const placeholders = clean.map(() => '?').join(', ');
+    return this.db.prepare(`SELECT * FROM attachments WHERE id IN (${placeholders})`).all(...clean);
+  }
+
+  createAttachment({ original_name, stored_name, mime_type, size, file_path, content_id = '', is_inline = 0 }) {
+    const info = this.db
+      .prepare(
+        'INSERT INTO attachments (original_name, stored_name, mime_type, size, file_path, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        original_name,
+        stored_name,
+        mime_type || 'application/octet-stream',
+        Number(size || 0),
+        file_path,
+        String(content_id || '').trim(),
+        is_inline ? 1 : 0
+      );
+    return this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(info.lastInsertRowid);
+  }
+
+  deleteAttachment(id) {
+    const row = this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(Number(id));
+    if (!row) return null;
+    this.db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
+    return row;
+  }
+
+  // Send logs
+  logSend(entry) {
+    const info = this.db
+      .prepare(`
+        INSERT INTO send_logs (
+          batch_id, customer_id, customer_name, customer_company, customer_email,
+          contact_type, needed_product, template_id, template_name, match_reason,
+          subject, body, attachments_json, status, error_message, message_id,
+          sender_account_id, sender_account_name, sender_email, sent_by,
+          followup_round, in_reply_to, cc_emails
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        String(entry.batch_id || ''),
+        Number(entry.customer_id),
+        String(entry.customer_name || ''),
+        String(entry.customer_company || ''),
+        String(entry.customer_email || ''),
+        String(entry.contact_type || ''),
+        String(entry.needed_product || ''),
+        entry.template_id ? Number(entry.template_id) : null,
+        String(entry.template_name || ''),
+        String(entry.match_reason || ''),
+        String(entry.subject || ''),
+        String(entry.body || ''),
+        JSON.stringify(entry.attachments || []),
+        entry.status,
+        String(entry.error_message || ''),
+        String(entry.message_id || ''),
+        entry.sender_account_id ? Number(entry.sender_account_id) : null,
+        String(entry.sender_account_name || ''),
+        String(entry.sender_email || ''),
+        String(entry.sent_by || ''),
+        Number(entry.followup_round || 0),
+        String(entry.in_reply_to || ''),
+        String(entry.cc_emails || '')
+      );
+    return this.db.prepare('SELECT * FROM send_logs WHERE id = ?').get(info.lastInsertRowid);
+  }
+
+  // Sender Accounts (多发件指定邮箱管理)
+  listSenderAccounts({ activeOnly = false } = {}) {
+    const sql = activeOnly
+      ? 'SELECT * FROM sender_accounts WHERE is_active = 1 ORDER BY is_default DESC, id ASC'
+      : 'SELECT * FROM sender_accounts ORDER BY is_active DESC, is_default DESC, id ASC';
+    return this.db.prepare(sql).all();
+  }
+
+  getSenderAccount(id) {
+    if (!id) return null;
+    return this.db.prepare('SELECT * FROM sender_accounts WHERE id = ?').get(Number(id));
+  }
+
+  createSenderAccount(data = {}) {
+    const name = String(data.name || '').trim();
+    const email = String(data.email || data.smtp_user || '').trim();
+    const smtpHost = String(data.smtp_host || '').trim();
+    const smtpUser = String(data.smtp_user || email).trim();
+    const smtpPass = String(data.smtp_pass || '').trim();
+    if (!name) throw new Error('发件邮箱名称不能为空');
+    if (!email || !email.includes('@')) throw new Error('请输入有效的发件邮箱地址');
+    if (!smtpHost || !smtpUser || !smtpPass) {
+      throw new Error('请填写完整的 SMTP 服务器、登录账号和授权码/密码');
+    }
+
+    const existingCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM sender_accounts').get().cnt;
+    const isDefault = data.is_default || existingCount === 0 ? 1 : 0;
+
+    const tx = this.db.transaction(() => {
+      if (isDefault) {
+        this.db.prepare('UPDATE sender_accounts SET is_default = 0').run();
+      }
+      const info = this.db
+        .prepare(`
+          INSERT INTO sender_accounts (
+            name, email, sender_name, sender_company, reply_to, signature,
+            smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
+            bound_categories, is_default, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          name,
+          email,
+          String(data.sender_name || name).trim(),
+          String(data.sender_company || 'ZEP Tech').trim(),
+          String(data.reply_to || '').trim(),
+          String(data.signature || ''),
+          smtpHost,
+          Number(data.smtp_port) || 465,
+          data.smtp_secure === false || data.smtp_secure === 'false' || data.smtp_secure === 0 ? 0 : 1,
+          smtpUser,
+          smtpPass,
+          String(data.bound_categories || '').trim(),
+          isDefault,
+          data.is_active === false || data.is_active === 0 ? 0 : 1
+        );
+      return this.getSenderAccount(info.lastInsertRowid);
+    });
+    return tx();
+  }
+
+  updateSenderAccount(id, data = {}) {
+    const existing = this.getSenderAccount(id);
+    if (!existing) return null;
+
+    const fields = [
+      'name',
+      'email',
+      'sender_name',
+      'sender_company',
+      'reply_to',
+      'signature',
+      'smtp_host',
+      'smtp_port',
+      'smtp_secure',
+      'smtp_user',
+      'smtp_pass',
+      'bound_categories',
+      'is_default',
+      'is_active',
+    ];
+
+    const updates = [];
+    const values = [];
+    for (const f of fields) {
+      if (!Object.prototype.hasOwnProperty.call(data, f)) continue;
+      let val = data[f];
+      if (f === 'smtp_pass' && (!val || String(val).includes('••••'))) continue;
+      if (f === 'smtp_port') val = Number(val) || existing.smtp_port;
+      else if (f === 'smtp_secure' || f === 'is_default' || f === 'is_active') {
+        val = val === true || val === 'true' || val === 1 || val === '1' ? 1 : 0;
+      } else if (f !== 'signature') {
+        val = String(val ?? '').trim();
+      } else {
+        val = String(val ?? '');
+      }
+      updates.push(`${f} = ?`);
+      values.push(val);
+    }
+
+    if (!updates.length) return existing;
+
+    const tx = this.db.transaction(() => {
+      if (data.is_default) {
+        this.db.prepare('UPDATE sender_accounts SET is_default = 0 WHERE id != ?').run(existing.id);
+      }
+      updates.push("updated_at = datetime('now', 'localtime')");
+      values.push(existing.id);
+      this.db.prepare(`UPDATE sender_accounts SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+      return this.getSenderAccount(existing.id);
+    });
+    return tx();
+  }
+
+  deleteSenderAccount(id) {
+    const existing = this.getSenderAccount(id);
+    if (!existing) return false;
+    this.db.prepare('DELETE FROM sender_accounts WHERE id = ?').run(existing.id);
+    return true;
+  }
+
+  resolveSenderAccount({ explicitSenderId = null, analyzedCustomer = null, template = null } = {}) {
+    const activeAccounts = this.listSenderAccounts({ activeOnly: true });
+    if (!activeAccounts.length) return null;
+
+    if (explicitSenderId) {
+      const hit = activeAccounts.find((a) => a.id === Number(explicitSenderId));
+      if (hit) return { account: hit, reason: '手动指定发件邮箱' };
+    }
+
+    if (analyzedCustomer?.assigned_sender_id) {
+      const hit = activeAccounts.find((a) => a.id === Number(analyzedCustomer.assigned_sender_id));
+      if (hit) return { account: hit, reason: '客户分析库指定邮箱' };
+    }
+
+    if (template?.default_sender_id) {
+      const hit = activeAccounts.find((a) => a.id === Number(template.default_sender_id));
+      if (hit) return { account: hit, reason: '模板绑定发件邮箱' };
+    }
+
+    // Score sender accounts by bound_categories against recommended_category, template name, contact_type, and market_region
+    const recCat = String(analyzedCustomer?.recommended_category || '').trim().toLowerCase();
+    const tplName = String(template?.name || '').trim().toLowerCase();
+    const contactType = String(analyzedCustomer?.contact_type || '').trim().toLowerCase();
+    const region = String(analyzedCustomer?.market_region || '').trim().toLowerCase();
+
+    let best = null;
+    for (const acc of activeAccounts) {
+      const cats = String(acc.bound_categories || '')
+        .split(/[,，]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (!cats.length) continue;
+
+      let score = 0;
+      for (const cat of cats) {
+        if (recCat && (recCat === cat || recCat.startsWith(cat))) score += 1000;
+        else if (recCat && recCat.includes(cat)) score += 600;
+
+        if (tplName && (tplName === cat || tplName.startsWith(cat))) score += 500;
+        else if (tplName && tplName.includes(cat)) score += 120;
+
+        if (contactType && contactType.includes(cat)) score += 400;
+        if (region && region === cat) score += 80;
+        else if (region && region.includes(cat)) score += 20;
+      }
+
+      if (score > 0 && (!best || score > best.score)) {
+        best = { account: acc, score, reason: `按分类自动路由 (${acc.bound_categories})` };
+      }
+    }
+    if (best) {
+      return { account: best.account, reason: best.reason };
+    }
+
+    const def = activeAccounts.find((a) => a.is_default) || activeAccounts[0];
+    return { account: def, reason: '默认发件邮箱' };
+  }
+
+  listSendLogs({ status = '', customer_id = null, q = '', limit = 200, offset = 0 } = {}) {
+    const where = [];
+    const params = [];
+    if (status && String(status).trim()) {
+      where.push('status = ?');
+      params.push(String(status).trim());
+    }
+    if (customer_id) {
+      where.push('customer_id = ?');
+      params.push(Number(customer_id));
+    }
+    if (q && String(q).trim()) {
+      const like = `%${String(q).trim()}%`;
+      where.push('(customer_name LIKE ? OR customer_company LIKE ? OR customer_email LIKE ? OR template_name LIKE ? OR subject LIKE ?)');
+      for (let i = 0; i < 5; i++) params.push(like);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const sql = `SELECT * FROM send_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`;
+    params.push(Number(limit), Number(offset));
+    return this.db.prepare(sql).all(...params);
+  }
+
+  getLastSentMap() {
+    const rows = this.db
+      .prepare(`
+        SELECT l.*
+        FROM send_logs l
+        INNER JOIN (
+          SELECT customer_id, MAX(id) AS max_id
+          FROM send_logs
+          WHERE status IN ('sent', 'simulated')
+          GROUP BY customer_id
+        ) latest ON l.id = latest.max_id
+      `)
+      .all();
+    const map = new Map();
+    for (const r of rows) map.set(r.customer_id, r);
+    return map;
+  }
+
+  getStats() {
+    const totalTemplates = this.db.prepare('SELECT COUNT(*) AS cnt FROM templates WHERE is_active = 1').get().cnt;
+    const totalSent = this.db.prepare("SELECT COUNT(*) AS cnt FROM send_logs WHERE status = 'sent'").get().cnt;
+    const totalSimulated = this.db.prepare("SELECT COUNT(*) AS cnt FROM send_logs WHERE status = 'simulated'").get().cnt;
+    const totalFailed = this.db.prepare("SELECT COUNT(*) AS cnt FROM send_logs WHERE status = 'failed'").get().cnt;
+    const sentToday = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM send_logs WHERE status = 'sent' AND date(created_at) = date('now', 'localtime')")
+      .get().cnt;
+    return {
+      totalTemplates,
+      totalSent,
+      totalSimulated,
+      totalFailed,
+      sentToday,
+    };
+  }
+
+  getSettings() {
+    const rows = this.db.prepare('SELECT key, value FROM settings').all();
+    const out = {};
+    for (const row of rows) out[row.key] = row.value;
+    return out;
+  }
+
+  saveSettings(obj = {}) {
+    const upsert = this.db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    );
+    const tx = this.db.transaction((entries) => {
+      for (const [k, v] of entries) {
+        upsert.run(k, String(v ?? ''));
+      }
+    });
+    tx(Object.entries(obj));
+    return this.getSettings();
+  }
+
+  // --- Users & Sessions (模仿 CardCRM 账户管理) ---
+  sanitizeUser(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      role: row.role,
+      active: Boolean(row.active),
+      last_login_at: row.last_login_at || '',
+      created_at: row.created_at || '',
+      updated_at: row.updated_at || '',
+    };
+  }
+
+  authenticateUser(email, password) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !password) return null;
+    const row = this.db
+      .prepare('SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1')
+      .get(cleanEmail);
+    if (!row) return null;
+    if (!verifyPassword(password, row.password_hash)) return null;
+    if (!row.active) {
+      throw new Error('该账户已被停用，请联系管理员');
+    }
+    this.db
+      .prepare("UPDATE users SET last_login_at = datetime('now', 'localtime') WHERE id = ?")
+      .run(row.id);
+    return this.sanitizeUser(this.db.prepare('SELECT * FROM users WHERE id = ?').get(row.id));
+  }
+
+  createSession(userId, ttlDays = 30) {
+    const token = crypto.randomBytes(32).toString('hex');
+    this.db
+      .prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', 'localtime', ?))")
+      .run(token, Number(userId), `+${Number(ttlDays)} days`);
+    return token;
+  }
+
+  getSessionUser(token) {
+    if (!token) return null;
+    const row = this.db
+      .prepare(`
+        SELECT u.* FROM sessions s
+        JOIN users u ON s.user_id = u.id
+        WHERE s.token = ? AND s.expires_at > datetime('now', 'localtime') AND u.active = 1
+        LIMIT 1
+      `)
+      .get(String(token));
+    return this.sanitizeUser(row);
+  }
+
+  deleteSession(token) {
+    if (!token) return;
+    this.db.prepare('DELETE FROM sessions WHERE token = ?').run(String(token));
+  }
+
+  listUsers() {
+    const rows = this.db
+      .prepare('SELECT * FROM users ORDER BY role ASC, id ASC')
+      .all();
+    return rows.map((r) => this.sanitizeUser(r));
+  }
+
+  getUser(id) {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+    return this.sanitizeUser(row);
+  }
+
+  createUser({ email, name = '', password, role = 'sales' }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) throw new Error('登录账号/邮箱不能为空');
+    if (!password || String(password).length < 6) {
+      throw new Error('密码长度至少为 6 位');
+    }
+    const cleanRole = role === 'admin' ? 'admin' : 'sales';
+    const existing = this.db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = ?')
+      .get(cleanEmail);
+    if (existing) throw new Error('该登录账号已存在');
+
+    const info = this.db
+      .prepare('INSERT INTO users (email, name, role, password_hash, active) VALUES (?, ?, ?, ?, 1)')
+      .run(cleanEmail, String(name || '').trim() || cleanEmail.split('@')[0], cleanRole, hashPassword(password));
+    return this.getUser(info.lastInsertRowid);
+  }
+
+  updateUser(id, { email, name, role, active, password } = {}, actorUserId = null) {
+    const existing = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+    if (!existing) return null;
+
+    const updates = [];
+    const values = [];
+
+    if (email !== undefined) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!cleanEmail) throw new Error('登录账号不能为空');
+      const dup = this.db
+        .prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?')
+        .get(cleanEmail, existing.id);
+      if (dup) throw new Error('该登录账号已被占用');
+      updates.push('email = ?');
+      values.push(cleanEmail);
+    }
+    if (name !== undefined) {
+      updates.push('name = ?');
+      values.push(String(name).trim());
+    }
+    if (role !== undefined) {
+      const cleanRole = role === 'admin' ? 'admin' : 'sales';
+      if (existing.role === 'admin' && cleanRole !== 'admin') {
+        const otherAdmins = this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
+          .get(existing.id).cnt;
+        if (otherAdmins === 0) throw new Error('至少需要保留一位启用状态的管理员');
+      }
+      updates.push('role = ?');
+      values.push(cleanRole);
+    }
+    if (active !== undefined) {
+      const activeNum = active ? 1 : 0;
+      if (actorUserId && Number(actorUserId) === existing.id && activeNum === 0) {
+        throw new Error('不能停用当前登录的管理员账号');
+      }
+      if (existing.role === 'admin' && activeNum === 0) {
+        const otherAdmins = this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
+          .get(existing.id).cnt;
+        if (otherAdmins === 0) throw new Error('至少需要保留一位启用状态的管理员');
+      }
+      updates.push('active = ?');
+      values.push(activeNum);
+      if (activeNum === 0) {
+        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+      }
+    }
+    if (password !== undefined && String(password).length > 0) {
+      if (String(password).length < 6) {
+        throw new Error('新密码长度至少为 6 位');
+      }
+      updates.push('password_hash = ?');
+      values.push(hashPassword(password));
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+    }
+
+    if (updates.length) {
+      updates.push("updated_at = datetime('now', 'localtime')");
+      values.push(existing.id);
+      this.db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    }
+
+    return this.getUser(existing.id);
+  }
+
+  deleteUser(id, actorUserId = null) {
+    const existing = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+    if (!existing) return false;
+    if (actorUserId && Number(actorUserId) === existing.id) {
+      throw new Error('不能删除当前正在登录的账号');
+    }
+    if (existing.role === 'admin') {
+      const otherAdmins = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1 AND id != ?")
+        .get(existing.id).cnt;
+      if (otherAdmins === 0) throw new Error('至少需要保留一位管理员账号');
+    }
+    this.db.prepare('DELETE FROM users WHERE id = ?').run(existing.id);
+    return true;
+  }
+
+  changeOwnPassword(userId, oldPassword, newPassword) {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(Number(userId));
+    if (!row) throw new Error('用户不存在');
+    if (!verifyPassword(oldPassword, row.password_hash)) {
+      throw new Error('原密码不正确');
+    }
+    if (!newPassword || String(newPassword).length < 6) {
+      throw new Error('新密码长度至少为 6 位');
+    }
+    this.db
+      .prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now', 'localtime') WHERE id = ?")
+      .run(hashPassword(newPassword), row.id);
+    return true;
+  }
+
+  // --- Follow-up Tracking Cadence & Threads (定时跟踪回复) ---
+  listFollowupSteps({ activeOnly = false } = {}) {
+    const sql = activeOnly
+      ? 'SELECT * FROM followup_steps WHERE is_active = 1 ORDER BY step_order ASC, id ASC'
+      : 'SELECT * FROM followup_steps ORDER BY step_order ASC, id ASC';
+    return this.db.prepare(sql).all();
+  }
+
+  saveFollowupSteps(steps = []) {
+    if (!Array.isArray(steps) || !steps.length) {
+      throw new Error('至少需要保留 1 轮跟踪设置');
+    }
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM followup_steps').run();
+      const ins = this.db.prepare(`
+        INSERT INTO followup_steps (step_order, delay_days, name, subject_prefix, body_template, include_quote, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      steps.forEach((s, idx) => {
+        const delayDays = Math.max(1, Number(s.delay_days) || 3);
+        const body = String(s.body_template || '').trim();
+        if (!body) throw new Error(`第 ${idx + 1} 轮跟进正文不能为空`);
+        ins.run(
+          idx + 1,
+          delayDays,
+          String(s.name || `第 ${idx + 1} 次跟踪回复（间隔 ${delayDays} 天）`).trim(),
+          String(s.subject_prefix || 'Re: '),
+          body,
+          s.include_quote === false || s.include_quote === 0 ? 0 : 1,
+          s.is_active === false || s.is_active === 0 ? 0 : 1
+        );
+      });
+    });
+    tx();
+    return this.listFollowupSteps();
+  }
+
+  computeNextTime(baseDatetime, delayDays) {
+    const row = this.db
+      .prepare("SELECT datetime(?, '+' || ? || ' days') AS dt")
+      .get(baseDatetime || new Date().toISOString().slice(0, 19).replace('T', ' '), Number(delayDays));
+    return row?.dt || '';
+  }
+
+  enrollFollowupFromLog(log, { intervalDays = null } = {}) {
+    if (!log || !log.customer_email || !log.customer_email.includes('@')) return null;
+    const activeSteps = this.listFollowupSteps({ activeOnly: true });
+    if (!activeSteps.length) return null;
+
+    const existing = this.db
+      .prepare("SELECT * FROM followups WHERE customer_id = ? AND status IN ('active', 'paused') ORDER BY id DESC LIMIT 1")
+      .get(Number(log.customer_id));
+
+    const firstStep = activeSteps[0];
+    const delayDays = intervalDays ? Math.max(1, Number(intervalDays)) : Math.max(1, Number(firstStep.delay_days) || 3);
+    const nextAt = this.computeNextTime(log.created_at, delayDays);
+
+    if (existing) {
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            root_log_id = ?, last_log_id = ?, root_message_id = ?, last_message_id = ?, references_header = ?,
+            original_subject = ?, original_body = ?, original_sent_at = ?,
+            sender_account_id = ?, sender_email = ?, sender_name = ?, template_id = ?,
+            current_round = 0, max_rounds = ?, custom_interval_days = ?, next_followup_at = ?,
+            status = 'active', last_error = '', updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(
+          log.id,
+          log.id,
+          log.message_id || '',
+          log.message_id || '',
+          log.message_id || '',
+          log.subject || '',
+          log.body || '',
+          log.created_at || '',
+          log.sender_account_id || null,
+          log.sender_email || '',
+          log.sender_account_name || '',
+          log.template_id || null,
+          activeSteps.length,
+          intervalDays ? Number(intervalDays) : null,
+          nextAt,
+          existing.id
+        );
+      return this.getFollowup(existing.id);
+    }
+
+    const info = this.db
+      .prepare(`
+        INSERT INTO followups (
+          customer_id, customer_name, customer_company, customer_email,
+          root_log_id, last_log_id, root_message_id, last_message_id, references_header,
+          original_subject, original_body, original_sent_at,
+          sender_account_id, sender_email, sender_name, template_id,
+          current_round, max_rounds, custom_interval_days, next_followup_at, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active')
+      `)
+      .run(
+        Number(log.customer_id),
+        String(log.customer_name || ''),
+        String(log.customer_company || ''),
+        String(log.customer_email || ''),
+        log.id,
+        log.id,
+        String(log.message_id || ''),
+        String(log.message_id || ''),
+        String(log.message_id || ''),
+        String(log.subject || ''),
+        String(log.body || ''),
+        String(log.created_at || ''),
+        log.sender_account_id || null,
+        String(log.sender_email || ''),
+        String(log.sender_account_name || ''),
+        log.template_id || null,
+        activeSteps.length,
+        intervalDays ? Number(intervalDays) : null,
+        nextAt
+      );
+    return this.getFollowup(info.lastInsertRowid);
+  }
+
+  getFollowup(id) {
+    return this.db
+      .prepare(
+        `SELECT f.*, (f.status = 'active' AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
+         FROM followups f WHERE f.id = ?`
+      )
+      .get(Number(id));
+  }
+
+  listFollowups({ status = '', q = '', dueOnly = false } = {}) {
+    const where = [];
+    const params = [];
+    if (status && String(status).trim()) {
+      where.push('status = ?');
+      params.push(String(status).trim());
+    }
+    if (dueOnly) {
+      where.push("status = 'active' AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')");
+    }
+    if (q && String(q).trim()) {
+      const like = `%${String(q).trim()}%`;
+      where.push('(customer_name LIKE ? OR customer_company LIKE ? OR customer_email LIKE ? OR original_subject LIKE ?)');
+      for (let i = 0; i < 4; i++) params.push(like);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    return this.db
+      .prepare(
+        `SELECT f.*, (f.status = 'active' AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
+         FROM followups f ${whereSql}
+         ORDER BY is_due DESC, CASE status WHEN 'active' THEN 1 WHEN 'paused' THEN 2 WHEN 'replied' THEN 3 ELSE 4 END, next_followup_at ASC, id DESC`
+      )
+      .all(...params);
+  }
+
+  listDueFollowups() {
+    return this.listFollowups({ dueOnly: true });
+  }
+
+  updateFollowup(id, data = {}) {
+    const existing = this.getFollowup(id);
+    if (!existing) return null;
+
+    const updates = [];
+    const values = [];
+
+    if (Object.prototype.hasOwnProperty.call(data, 'status')) {
+      updates.push('status = ?');
+      values.push(String(data.status));
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'custom_interval_days')) {
+      const days = data.custom_interval_days ? Math.max(1, Number(data.custom_interval_days)) : null;
+      updates.push('custom_interval_days = ?');
+      values.push(days);
+      if (days && !Object.prototype.hasOwnProperty.call(data, 'next_followup_at')) {
+        const baseTime =
+          this.db.prepare('SELECT created_at FROM send_logs WHERE id = ?').get(existing.last_log_id)?.created_at ||
+          existing.original_sent_at;
+        updates.push('next_followup_at = ?');
+        values.push(this.computeNextTime(baseTime, days));
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'next_followup_at')) {
+      updates.push('next_followup_at = ?');
+      values.push(String(data.next_followup_at || ''));
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'max_rounds')) {
+      updates.push('max_rounds = ?');
+      values.push(Math.max(1, Number(data.max_rounds) || existing.max_rounds));
+    }
+
+    if (!updates.length) return existing;
+    updates.push("updated_at = datetime('now', 'localtime')");
+    values.push(existing.id);
+    this.db.prepare(`UPDATE followups SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    return this.getFollowup(existing.id);
+  }
+
+  advanceFollowupAfterSend(followupId, sentLog) {
+    const f = this.getFollowup(followupId);
+    if (!f) return null;
+    const activeSteps = this.listFollowupSteps({ activeOnly: true });
+    const nextRound = Number(f.current_round || 0) + 1;
+
+    const refParts = String(f.references_header || '')
+      .split(/\s+/)
+      .filter(Boolean);
+    if (sentLog.message_id && !refParts.includes(sentLog.message_id)) {
+      refParts.push(sentLog.message_id);
+    }
+
+    const nextStep = activeSteps[nextRound] || null;
+    const reachedMax = nextRound >= Number(f.max_rounds || activeSteps.length) || !nextStep;
+
+    if (reachedMax) {
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            current_round = ?, last_log_id = ?, last_message_id = ?, references_header = ?,
+            status = 'completed', next_followup_at = '', last_error = '',
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(
+          nextRound,
+          sentLog.id,
+          sentLog.message_id || f.last_message_id,
+          refParts.join(' '),
+          f.id
+        );
+    } else {
+      const delayDays = f.custom_interval_days
+        ? Math.max(1, Number(f.custom_interval_days))
+        : Math.max(1, Number(nextStep.delay_days) || 7);
+      const nextAt = this.computeNextTime(sentLog.created_at, delayDays);
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            current_round = ?, last_log_id = ?, last_message_id = ?, references_header = ?,
+            next_followup_at = ?, last_error = '',
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(
+          nextRound,
+          sentLog.id,
+          sentLog.message_id || f.last_message_id,
+          refParts.join(' '),
+          nextAt,
+          f.id
+        );
+    }
+    return this.getFollowup(f.id);
+  }
+
+  recordFollowupError(followupId, errorMessage) {
+    this.db
+      .prepare("UPDATE followups SET last_error = ?, updated_at = datetime('now', 'localtime') WHERE id = ?")
+      .run(String(errorMessage || ''), Number(followupId));
+  }
+
+  getFollowupStats() {
+    const active = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'active'").get().cnt;
+    const due = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM followups WHERE status = 'active' AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')"
+      )
+      .get().cnt;
+    const replied = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'replied'").get().cnt;
+    const completed = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'completed'").get().cnt;
+    const paused = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'paused'").get().cnt;
+    return { active, due, replied, completed, paused };
+  }
+
+  // --- CC Contacts (可选抄送对象列表 & 自动默认抄送) ---
+  listCcContacts({ activeOnly = false } = {}) {
+    const sql = activeOnly
+      ? 'SELECT * FROM cc_contacts WHERE is_active = 1 ORDER BY auto_check DESC, id ASC'
+      : 'SELECT * FROM cc_contacts ORDER BY is_active DESC, auto_check DESC, id ASC';
+    return this.db.prepare(sql).all().map((r) => ({
+      ...r,
+      auto_check: Boolean(r.auto_check),
+      is_active: Boolean(r.is_active),
+    }));
+  }
+
+  getDefaultAutoCcEmails() {
+    return this.db
+      .prepare('SELECT email FROM cc_contacts WHERE is_active = 1 AND auto_check = 1 ORDER BY id ASC')
+      .all()
+      .map((r) => r.email)
+      .filter(Boolean);
+  }
+
+  addCcContact({ name = '', email, note = '', auto_check = true } = {}) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('请输入有效的抄送邮箱地址');
+    }
+    const existing = this.db.prepare('SELECT * FROM cc_contacts WHERE LOWER(email) = ?').get(cleanEmail);
+    if (existing) {
+      throw new Error('该抄送邮箱已在可选列表中');
+    }
+    const info = this.db
+      .prepare('INSERT INTO cc_contacts (name, email, note, auto_check, is_active) VALUES (?, ?, ?, ?, 1)')
+      .run(String(name || '').trim(), cleanEmail, String(note || '').trim(), auto_check ? 1 : 0);
+    return this.db.prepare('SELECT * FROM cc_contacts WHERE id = ?').get(info.lastInsertRowid);
+  }
+
+  updateCcContact(id, data = {}) {
+    const existing = this.db.prepare('SELECT * FROM cc_contacts WHERE id = ?').get(Number(id));
+    if (!existing) return null;
+    const updates = [];
+    const values = [];
+    if (data.name !== undefined) {
+      updates.push('name = ?');
+      values.push(String(data.name || '').trim());
+    }
+    if (data.email !== undefined) {
+      const cleanEmail = String(data.email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('请输入有效的抄送邮箱地址');
+      updates.push('email = ?');
+      values.push(cleanEmail);
+    }
+    if (data.note !== undefined) {
+      updates.push('note = ?');
+      values.push(String(data.note || '').trim());
+    }
+    if (data.auto_check !== undefined) {
+      updates.push('auto_check = ?');
+      values.push(data.auto_check ? 1 : 0);
+    }
+    if (data.is_active !== undefined) {
+      updates.push('is_active = ?');
+      values.push(data.is_active ? 1 : 0);
+    }
+    if (updates.length) {
+      values.push(existing.id);
+      this.db.prepare(`UPDATE cc_contacts SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+    }
+    const row = this.db.prepare('SELECT * FROM cc_contacts WHERE id = ?').get(existing.id);
+    return { ...row, auto_check: Boolean(row.auto_check), is_active: Boolean(row.is_active) };
+  }
+
+  deleteCcContact(id) {
+    const info = this.db.prepare('DELETE FROM cc_contacts WHERE id = ?').run(Number(id));
+    return info.changes > 0;
+  }
+}

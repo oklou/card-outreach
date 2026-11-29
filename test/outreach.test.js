@@ -1,0 +1,742 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { createApp } from '../src/server.js';
+import { CRMReader } from '../src/crm-reader.js';
+import { matchTemplateForCustomer, renderTemplate } from '../src/matcher.js';
+import { initOutreachDatabase } from '../src/db.js';
+import { parseEmlBuffer } from '../src/eml-parser.js';
+
+function createMockCrmDb(dbPath) {
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE customers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT DEFAULT '',
+      company TEXT DEFAULT '',
+      title TEXT DEFAULT '',
+      needed_product TEXT DEFAULT '',
+      contact_type TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      wechat TEXT DEFAULT '',
+      telegram_username TEXT DEFAULT '',
+      telegram_chat_id TEXT DEFAULT '',
+      website TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      tags TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      raw_ocr_text TEXT DEFAULT '',
+      image_path TEXT DEFAULT '',
+      source TEXT DEFAULT 'web',
+      created_by TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE TABLE category_options (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      name TEXT NOT NULL,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(category, name)
+    );
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT DEFAULT '');
+  `);
+
+  db.prepare('INSERT INTO category_options (category, name) VALUES (?, ?)').run('contact_type', 'ZEP客户');
+  db.prepare('INSERT INTO category_options (category, name) VALUES (?, ?)').run('contact_type', 'Zpress冲浪板客户');
+  db.prepare('INSERT INTO category_options (category, name) VALUES (?, ?)').run('contact_type', '其他外贸客户');
+  for (const prod of [
+    'IPS GAS',
+    'IPS Water',
+    'IPS FKM',
+    'IPS 316L',
+    'IPS 304',
+    '316L',
+    "'304'",
+    'Carbon Steel',
+    'Copper US',
+    'Copper M EU',
+    'Copper V EU',
+    'Copper Nickel',
+    'IPS Valve',
+    'IPS Valve 316L',
+    '316L Valve',
+    'Carbon Steel Valve',
+    'Brass Valve',
+  ]) {
+    db.prepare('INSERT INTO category_options (category, name) VALUES (?, ?)').run('product', prod);
+  }
+
+  const insert = db.prepare(`
+    INSERT INTO customers (name, company, title, needed_product, contact_type, email, address, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insert.run(
+    'US Buyer',
+    'American Piping Co.',
+    'Buyer',
+    'Copper US',
+    '',
+    'us@americanpiping.com',
+    'Houston, TX, USA',
+    'Looking for US copper press fittings quote urgently for Q3 projects.'
+  );
+  insert.run(
+    'EU Buyer',
+    'EuroPress GmbH',
+    'Purchasing',
+    '',
+    '',
+    'eu@europress.de',
+    'Berlin, Germany',
+    'Interested in 316L and Carbon Steel M-profile press fittings for European HVAC.'
+  );
+  insert.run(
+    'IPS Buyer',
+    'Global IPS Corp',
+    'Director',
+    'IPS GAS',
+    '',
+    'ips@globalips.com',
+    'Chicago, IL',
+    'Need IPS GAS press fittings and IPS Valve 316L samples.'
+  );
+  insert.run(
+    'Valve Buyer',
+    'FlowControl Inc',
+    'Manager',
+    '316L Valve',
+    '',
+    'valve@flowcontrol.com',
+    'Rotterdam, Netherlands',
+    'Sourcing stainless steel valves.'
+  );
+  insert.run(
+    'Liam Surf',
+    'WaveRider Shop',
+    'Owner',
+    '',
+    'Zpress冲浪板客户',
+    'liam@waverider.au',
+    'Gold Coast, Australia',
+    'Surf shop needing beginner boards.'
+  );
+  insert.run('No Email Guy', 'Ghost Co', '', 'IPS Water', '', '', '', 'No email provided');
+
+  db.close();
+}
+
+test('Template matching maps all 17 products into US, EU, IPS (US/EU), and Valve categories', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-outreach-unit-'));
+  const store = initOutreachDatabase(path.join(tmpDir, 'outreach.db'));
+  const templates = store.listTemplates({ activeOnly: true });
+
+  assert.equal(
+    matchTemplateForCustomer({ name: 'A', needed_product: 'Copper US' }, templates).template.name,
+    'US 产品开发信 · Copper US 美标卡压管件'
+  );
+
+  for (const euProd of ['316L', "'304'", '304', 'Carbon Steel', 'Copper M EU', 'Copper V EU', 'Copper Nickel']) {
+    const match = matchTemplateForCustomer({ name: 'B', needed_product: euProd }, templates);
+    assert.equal(
+      match.template.name,
+      'EU 产品开发信 · 316L / 304 / 碳钢 / 欧标铜卡压管件',
+      `Expected EU template for ${euProd}, got ${match.template.name}`
+    );
+  }
+
+  for (const ipsProd of ['IPS GAS', 'IPS Water', 'IPS FKM', 'IPS 316L', 'IPS 304']) {
+    const match = matchTemplateForCustomer({ name: 'C', needed_product: ipsProd }, templates);
+    assert.equal(
+      match.template.name,
+      'IPS 产品开发信 · US & EU 通用 IPS 卡压管道系统',
+      `Expected IPS template for ${ipsProd}, got ${match.template.name}`
+    );
+  }
+
+  for (const valveProd of ['IPS Valve', 'IPS Valve 316L', '316L Valve', 'Carbon Steel Valve', 'Brass Valve']) {
+    const match = matchTemplateForCustomer({ name: 'D', needed_product: valveProd }, templates);
+    assert.equal(
+      match.template.name,
+      '阀门产品开发信 · IPS / 316L / 碳钢 / 黄铜阀门大类',
+      `Expected Valve template for ${valveProd}, got ${match.template.name}`
+    );
+  }
+
+  const usTpl = templates.find((t) => t.name === 'US 产品开发信 · Copper US 美标卡压管件');
+  const usWithIps = renderTemplate(usTpl, { name: 'US Buyer', needed_product: 'Copper US' }, {}, { includeIps: true });
+  const usWithoutIps = renderTemplate(usTpl, { name: 'US Buyer', needed_product: 'Copper US' }, {}, { includeIps: false });
+  assert.equal(usWithIps.hasIpsAddon, true);
+  assert.match(usWithIps.body, /IPS Valve 316L/);
+  assert.doesNotMatch(usWithoutIps.body, /Iron Pipe Size piping/);
+
+  store.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('LLM note analysis builds analyzed_customers.db and routes emails through designated sender mailboxes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-outreach-full-'));
+  const crmDbPath = path.join(tmpDir, 'crm.db');
+  createMockCrmDb(crmDbPath);
+
+  const sentCalls = [];
+  const { app, store, analysisStore } = createApp({
+    dataDir: path.join(tmpDir, 'data'),
+    attachmentsDir: path.join(tmpDir, 'attachments'),
+    defaultCrmDbPath: crmDbPath,
+    mailerImpl: {
+      verifySmtpConnection: async () => ({ ok: true }),
+      sendOutreachEmail: async ({ settings, to, cc, subject, text, html, attachments, inlineAttachments, inReplyTo, references, dryRun }) => {
+        if (dryRun) return { status: 'simulated', messageId: 'sim-1' };
+        sentCalls.push({
+          from: settings.sender_email,
+          to,
+          cc: cc || [],
+          subject,
+          text,
+          html: html || '',
+          attachments: attachments || [],
+          inlineAttachments: inlineAttachments || [],
+          inReplyTo,
+          references,
+        });
+        return { status: 'sent', messageId: `<msg-${sentCalls.length}@zep-tech.net>` };
+      },
+    },
+    analyzerImpl: {
+      analyzeCustomerWithLLM: async (c) => {
+        if (c.name === 'EU Buyer') {
+          return {
+            analysis_engine: 'llm',
+            analysis_model: 'mock-llm',
+            market_region: 'EU',
+            customer_role: 'Purchasing Manager',
+            inferred_products: '316L, Carbon Steel',
+            pain_points: '需要欧标 M-profile 316L 及碳钢暖通管件',
+            intent_level: 'A',
+            recommended_category: 'EU 产品开发信',
+            include_ips_addon: true,
+            ai_summary: '德国机械工程采购，备注提到需要欧标 316L 与碳钢卡压管件。',
+            personalized_hook: 'Noticed your HVAC focus in Berlin using M-profile 316L and Carbon Steel.',
+            raw: { ok: true },
+          };
+        }
+        if (c.name === 'US Buyer') {
+          return {
+            analysis_engine: 'llm',
+            analysis_model: 'mock-llm',
+            market_region: 'US',
+            customer_role: 'Buyer',
+            inferred_products: 'Copper US',
+            pain_points: '急需美标 Q3 报价',
+            intent_level: 'A',
+            recommended_category: 'US 产品开发信',
+            include_ips_addon: false,
+            ai_summary: '美国休斯顿客户，需要 Copper US Q3 报价。',
+            personalized_hook: 'Hope your Q3 project planning in Houston is going well.',
+            raw: { ok: true },
+          };
+        }
+        if (c.name === 'IPS Buyer') {
+          return {
+            analysis_engine: 'llm',
+            analysis_model: 'mock-llm',
+            market_region: 'US & EU',
+            customer_role: 'Director',
+            inferred_products: 'IPS GAS, IPS Valve 316L',
+            pain_points: '需要 IPS GAS 和 IPS Valve 316L 样品',
+            intent_level: 'A',
+            recommended_category: 'IPS 产品开发信',
+            include_ips_addon: false,
+            ai_summary: 'IPS 全系列意向客户。',
+            personalized_hook: 'We can ship IPS GAS and IPS Valve 316L samples right away.',
+            raw: { ok: true },
+          };
+        }
+        if (c.name === 'Valve Buyer') {
+          return {
+            analysis_engine: 'llm',
+            analysis_model: 'mock-llm',
+            market_region: 'EU',
+            customer_role: 'Manager',
+            inferred_products: '316L Valve',
+            pain_points: '采购不锈钢阀门',
+            intent_level: 'B',
+            recommended_category: '阀门产品开发信',
+            include_ips_addon: false,
+            ai_summary: '阀门专项客户。',
+            personalized_hook: 'Happy to quote our 316L valves.',
+            raw: { ok: true },
+          };
+        }
+        return {
+          analysis_engine: 'llm',
+          analysis_model: 'mock-llm',
+          market_region: 'Global',
+          customer_role: 'Owner',
+          inferred_products: '',
+          pain_points: c.notes || '',
+          intent_level: 'B',
+          recommended_category: 'Zpress冲浪板客户',
+          include_ips_addon: false,
+          ai_summary: '冲浪板门店客户。',
+          personalized_hook: 'Great connecting on surfboards.',
+          raw: { ok: true },
+        };
+      },
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 0. Unauthenticated requests must be rejected with 401
+    const unauthRes = await fetch(`${baseUrl}/api/customers`);
+    assert.equal(unauthRes.status, 401);
+
+    // Login as default admin (kanranhu@zep-tech.net / 62790100)
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kanranhu@zep-tech.net', password: '62790100' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginData = await loginRes.json();
+    assert.equal(loginData.user.role, 'admin');
+    const adminCookie = loginRes.headers.get('set-cookie').split(';')[0];
+    const adminHeaders = { 'Content-Type': 'application/json', Cookie: adminCookie };
+
+    // Admin creates a sales account and tests RBAC
+    const createSalesRes = await fetch(`${baseUrl}/api/users`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: 'sales1@zep-tech.net',
+        name: '销售测试',
+        password: 'salespassword',
+        role: 'sales',
+      }),
+    });
+    assert.equal(createSalesRes.status, 201);
+
+    const salesLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sales1@zep-tech.net', password: 'salespassword' }),
+    });
+    assert.equal(salesLoginRes.status, 200);
+    const salesCookie = salesLoginRes.headers.get('set-cookie').split(';')[0];
+    assert.equal((await fetch(`${baseUrl}/api/users`, { headers: { Cookie: salesCookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/settings`, { headers: { Cookie: salesCookie } })).status, 403);
+
+    // 1. Create multiple designated sender mailboxes (as admin)
+    const createSender = async (payload) => {
+      const r = await fetch(`${baseUrl}/api/senders`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify(payload),
+      });
+      assert.equal(r.status, 201);
+      return (await r.json()).sender;
+    };
+
+    await createSender({
+      name: 'US 业务专用邮箱',
+      email: 'us-sales@zep-tech.net',
+      smtp_host: 'smtp.exmail.qq.com',
+      smtp_user: 'us-sales@zep-tech.net',
+      smtp_pass: 'pass-us',
+      bound_categories: 'US 产品开发信, US',
+      is_default: true,
+    });
+    await createSender({
+      name: 'EU 业务专用邮箱',
+      email: 'eu-sales@zep-tech.net',
+      smtp_host: 'smtp.exmail.qq.com',
+      smtp_user: 'eu-sales@zep-tech.net',
+      smtp_pass: 'pass-eu',
+      bound_categories: 'EU 产品开发信, EU',
+    });
+    await createSender({
+      name: 'IPS 专项邮箱',
+      email: 'ips@zep-tech.net',
+      smtp_host: 'smtp.exmail.qq.com',
+      smtp_user: 'ips@zep-tech.net',
+      smtp_pass: 'pass-ips',
+      bound_categories: 'IPS 产品开发信, IPS',
+    });
+    await createSender({
+      name: '阀门专项邮箱',
+      email: 'valves@zep-tech.net',
+      smtp_host: 'smtp.exmail.qq.com',
+      smtp_user: 'valves@zep-tech.net',
+      smtp_pass: 'pass-valve',
+      bound_categories: '阀门产品开发信, 阀门',
+    });
+
+    // 1.5 Add selectable CC contacts (1 auto-CC, 1 optional manual CC)
+    const cc1Res = await fetch(`${baseUrl}/api/cc-contacts`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: '销售总监', email: 'director@zep-tech.net', auto_check: true }),
+    });
+    assert.equal(cc1Res.status, 201);
+    const cc2Res = await fetch(`${baseUrl}/api/cc-contacts`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: '技术支持', email: 'tech@zep-tech.net', auto_check: false }),
+    });
+    assert.equal(cc2Res.status, 201);
+
+    // 2. Run CRM -> LLM Analysis -> generates analyzed_customers.db
+    const syncRes = await fetch(`${baseUrl}/api/analysis/sync`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ force: true }),
+    });
+    assert.equal(syncRes.status, 200);
+    const syncData = await syncRes.json();
+    assert.equal(syncData.items.length, 6);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'data', 'analyzed_customers.db')), true);
+
+    const euRow = syncData.items.find((x) => x.name === 'EU Buyer');
+    assert.equal(euRow.market_region, 'EU');
+    assert.equal(euRow.assigned_template_name, 'EU 产品开发信 · 316L / 304 / 碳钢 / 欧标铜卡压管件');
+    assert.equal(euRow.assigned_sender_email, 'eu-sales@zep-tech.net');
+
+    const usRow = syncData.items.find((x) => x.name === 'US Buyer');
+    assert.equal(usRow.assigned_sender_email, 'us-sales@zep-tech.net');
+
+    const ipsRow = syncData.items.find((x) => x.name === 'IPS Buyer');
+    assert.equal(ipsRow.assigned_sender_email, 'ips@zep-tech.net');
+
+    const valveRow = syncData.items.find((x) => x.name === 'Valve Buyer');
+    assert.equal(valveRow.assigned_sender_email, 'valves@zep-tech.net');
+
+    // 3. Batch send all customers using their respective designated mailboxes (as sales user!)
+    const batchRes = await fetch(`${baseUrl}/api/send/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: salesCookie },
+      body: JSON.stringify({
+        customerIds: syncData.items.map((c) => c.customer_id),
+        templateId: 'auto',
+        senderId: 'auto',
+        skipAlreadySent: true,
+        delayMs: 0,
+        sync: true,
+      }),
+    });
+    assert.equal(batchRes.status, 200);
+    const batchData = await batchRes.json();
+    assert.equal(batchData.sent, 5);
+    assert.equal(batchData.skipped, 1);
+
+    // Verify each customer was sent from its exact designated mailbox!
+    assert.equal(sentCalls.find((c) => c.to === 'us@americanpiping.com').from, 'us-sales@zep-tech.net');
+    const euCall = sentCalls.find((c) => c.to === 'eu@europress.de');
+    assert.equal(euCall.from, 'eu-sales@zep-tech.net');
+    // Auto-CC contact director@zep-tech.net is included automatically; optional tech@zep-tech.net is not
+    assert.deepEqual(euCall.cc, ['director@zep-tech.net']);
+    assert.equal(sentCalls.find((c) => c.to === 'ips@globalips.com').from, 'ips@zep-tech.net');
+    assert.equal(sentCalls.find((c) => c.to === 'valve@flowcontrol.com').from, 'valves@zep-tech.net');
+    assert.equal(sentCalls.find((c) => c.to === 'liam@waverider.au').from, 'us-sales@zep-tech.net'); // default fallback
+
+    // 4. Verify send logs recorded sender_email & sent_by, and analyzed DB updated outreach_status
+    const logsData = await (await fetch(`${baseUrl}/api/logs`, { headers: adminHeaders })).json();
+    assert.equal(logsData.logs.length, 5);
+    const euLog = logsData.logs.find((l) => l.customer_email === 'eu@europress.de');
+    assert.equal(euLog.sender_email, 'eu-sales@zep-tech.net');
+    assert.equal(euLog.sent_by, '销售测试');
+
+    const anAfter = await (await fetch(`${baseUrl}/api/analysis`, { headers: adminHeaders })).json();
+    assert.equal(anAfter.items.find((x) => x.name === 'EU Buyer').outreach_status, 'sent');
+
+    // 5. Verify .eml import API creates template + extracts attachment
+    const subjB64 = Buffer.from('IPS GAS 产品合作开发信 for {{company_or_team}}', 'utf8').toString('base64');
+    const emlSource = [
+      'From: "Sales" <sales@zep-tech.net>',
+      `Subject: =?UTF-8?B?${subjB64}?=`,
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="MIXBOUNDARY"',
+      '',
+      '--MIXBOUNDARY',
+      'Content-Type: text/html; charset="utf-8"',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      '<p>Dear {{greeting_name}},</p><p>Please check our <strong>IPS GAS</strong> catalog.</p>',
+      '--MIXBOUNDARY',
+      'Content-Type: application/pdf; name="catalog.pdf"',
+      'Content-Disposition: attachment; filename="catalog.pdf"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from('%PDF-1.4 fake pdf').toString('base64'),
+      '--MIXBOUNDARY--',
+    ].join('\r\n');
+
+    const fd = new FormData();
+    fd.append('file', new Blob([emlSource], { type: 'message/rfc822' }), 'ips-gas.eml');
+    fd.append('match_product_keywords', 'IPS GAS');
+    fd.append('importAttachments', 'true');
+
+    const emlRes = await fetch(`${baseUrl}/api/templates/import-eml`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: fd,
+    });
+    assert.equal(emlRes.status, 201);
+    const emlData = await emlRes.json();
+    assert.equal(emlData.item.subject_template, 'IPS GAS 产品合作开发信 for {{company_or_team}}');
+    assert.match(emlData.item.body_template, /Dear \{\{greeting_name\}\},/);
+    assert.match(emlData.item.body_template, /IPS GAS catalog\./);
+    assert.equal(emlData.importedAttachments.length, 1);
+    assert.equal(emlData.importedAttachments[0].original_name, 'catalog.pdf');
+    assert.ok(emlData.item.attachment_ids.includes(String(emlData.importedAttachments[0].id)));
+
+    // 6. Verify .eml direct replacement of existing system template (preserves match rules!)
+    const usTemplate = emlData.templates.find((t) => t.name.startsWith('US 产品开发信'));
+    const replaceEml = 'Subject: Replaced US Copper Offer for {{company_or_team}}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi {{greeting_name}}, custom EML body!';
+    const fdReplace = new FormData();
+    fdReplace.append('file', new Blob([replaceEml], { type: 'message/rfc822' }), 'us.eml');
+    fdReplace.append('replaceTemplateId', String(usTemplate.id));
+    const repRes = await fetch(`${baseUrl}/api/templates/import-eml`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: fdReplace,
+    });
+    assert.equal(repRes.status, 200);
+    const repData = await repRes.json();
+    assert.equal(repData.replaced, true);
+    assert.equal(repData.item.id, usTemplate.id);
+    assert.equal(repData.item.match_product_keywords, 'Copper US');
+    assert.equal(repData.item.subject_template, 'Replaced US Copper Offer for {{company_or_team}}');
+    assert.equal(repData.item.body_template, 'Hi {{greeting_name}}, custom EML body!');
+
+    // 7. Verify Follow-up Tracking enrollment, custom interval days, due run & threaded reply headers
+    const fuListRes = await fetch(`${baseUrl}/api/followups`, { headers: adminHeaders });
+    assert.equal(fuListRes.status, 200);
+    const fuListData = await fuListRes.json();
+    assert.equal(fuListData.followups.length, 5);
+
+    // Customize interval days on EU Buyer and mark due immediately to test scheduled threaded reply
+    const euFollowup = fuListData.followups.find((f) => f.customer_email === 'eu@europress.de');
+    assert.equal(euFollowup.sender_email, 'eu-sales@zep-tech.net');
+    assert.equal(euFollowup.current_round, 0);
+
+    const updateFuRes = await fetch(`${baseUrl}/api/followups/${euFollowup.id}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        custom_interval_days: 5,
+        next_followup_at: '2020-01-01 00:00:00',
+      }),
+    });
+    assert.equal(updateFuRes.status, 200);
+
+    const runDueRes = await fetch(`${baseUrl}/api/followups/run-due`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ dryRun: false }),
+    });
+    assert.equal(runDueRes.status, 200);
+    const runDueData = await runDueRes.json();
+    assert.equal(runDueData.totalDue, 1);
+    assert.equal(runDueData.sent, 1);
+
+    // Check the sent follow-up email carried Re:, In-Reply-To, References, quoted original body, and EU mailbox
+    const followupCall = sentCalls[sentCalls.length - 1];
+    assert.equal(followupCall.from, 'eu-sales@zep-tech.net');
+    assert.equal(followupCall.to, 'eu@europress.de');
+    assert.deepEqual(followupCall.cc, ['director@zep-tech.net']);
+    assert.match(followupCall.subject, /^Re: /);
+    assert.equal(followupCall.inReplyTo, euFollowup.last_message_id);
+    assert.equal(followupCall.references, euFollowup.last_message_id);
+    assert.match(followupCall.text, /Original|wrote:/);
+
+    const fuAfter = await (await fetch(`${baseUrl}/api/followups`, { headers: adminHeaders })).json();
+    const euFollowupAfter = fuAfter.followups.find((f) => f.id === euFollowup.id);
+    assert.equal(euFollowupAfter.current_round, 1);
+
+    // 8. Verify .eml with inline cid image + HTML signature preserves images & signature in preview and outgoing email
+    const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const richEml = [
+      'From: "EU Team" <eu-sales@zep-tech.net>',
+      'Subject: Rich Template With Image & Signature for {{company_or_team}}',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/related; boundary="RELBOUNDARY"',
+      '',
+      '--RELBOUNDARY',
+      'Content-Type: text/html; charset="utf-8"',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      '<p>Hello {{greeting_name}},</p><p><img src="cid:prod-banner@zep" alt="Product" /></p><div class="sig">{{sender_signature}}</div>',
+      '--RELBOUNDARY',
+      'Content-Type: image/png; name="banner.png"',
+      'Content-ID: <prod-banner@zep>',
+      'Content-Disposition: inline; filename="banner.png"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      fakePng.toString('base64'),
+      '--RELBOUNDARY--',
+    ].join('\r\n');
+
+    // Configure an HTML logo signature on eu-sales@zep-tech.net
+    const euSender = (await (await fetch(`${baseUrl}/api/senders`, { headers: adminHeaders })).json()).senders.find(
+      (s) => s.email === 'eu-sales@zep-tech.net'
+    );
+    await fetch(`${baseUrl}/api/senders/${euSender.id}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        signature: '<b>Alice · EU Director</b><br/>Tel: +49 30 123456',
+      }),
+    });
+
+    // Parse-eml returns data-URI previewHtml with inline image visible
+    const parseFd = new FormData();
+    parseFd.append('file', new Blob([richEml], { type: 'message/rfc822' }), 'rich.eml');
+    const parseRes = await fetch(`${baseUrl}/api/templates/parse-eml`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: parseFd,
+    });
+    assert.equal(parseRes.status, 200);
+    const parseJson = await parseRes.json();
+    assert.equal(parseJson.hasHtml, true);
+    assert.match(parseJson.previewHtml, /data:image\/png;base64,/);
+    assert.equal(parseJson.attachments[0].isInline, true);
+
+    // Import rich .eml and preview draft via /api/templates/preview
+    const importRichFd = new FormData();
+    importRichFd.append('file', new Blob([richEml], { type: 'message/rfc822' }), 'rich.eml');
+    importRichFd.append('default_sender_id', String(euSender.id));
+    const importRichRes = await fetch(`${baseUrl}/api/templates/import-eml`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: importRichFd,
+    });
+    assert.equal(importRichRes.status, 201);
+    const importRichData = await importRichRes.json();
+    const imgAttId = importRichData.importedAttachments[0].id;
+    assert.match(importRichData.item.html_template, new RegExp(`/api/attachments/${imgAttId}/content`));
+
+    // Verify authenticated image content endpoint works for browser thumbnails/iframe
+    const imgHttpRes = await fetch(`${baseUrl}/api/attachments/${imgAttId}/content`, { headers: { Cookie: adminCookie } });
+    assert.equal(imgHttpRes.status, 200);
+    assert.equal(imgHttpRes.headers.get('content-type'), 'image/png');
+
+    // Verify live template preview resolves both embedded image URL and sender signature HTML
+    const prevDraftRes = await fetch(`${baseUrl}/api/templates/preview`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        subject_template: importRichData.item.subject_template,
+        body_template: importRichData.item.body_template,
+        html_template: importRichData.item.html_template,
+        default_sender_id: euSender.id,
+        attachment_ids: importRichData.item.attachment_ids,
+      }),
+    });
+    assert.equal(prevDraftRes.status, 200);
+    const prevDraftData = await prevDraftRes.json();
+    assert.match(prevDraftData.previewHtml, new RegExp(`/api/attachments/${imgAttId}/content`));
+    assert.match(prevDraftData.previewHtml, /<b>Alice · EU Director<\/b>/);
+
+    // Send single email with rich template -> outgoing mailer receives html with cid: + inlineAttachments
+    const singleRichRes = await fetch(`${baseUrl}/api/send/single`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        customerId: euFollowup.customer_id,
+        templateId: importRichData.item.id,
+        senderId: euSender.id,
+        enrollFollowup: false,
+      }),
+    });
+    assert.equal(singleRichRes.status, 200);
+    const richCall = sentCalls[sentCalls.length - 1];
+    assert.match(richCall.html, /cid:prod-banner@zep/);
+    assert.match(richCall.html, /<b>Alice · EU Director<\/b>/);
+    assert.equal(richCall.inlineAttachments.length, 1);
+    assert.equal(richCall.inlineAttachments[0].cid, 'prod-banner@zep');
+
+    // 9. Verify real-time CRM DB change auto-sync (insert / update / delete in crm.db immediately reflects in CardOutreach)
+    const crmWriter = new Database(crmDbPath);
+    const insInfo = crmWriter
+      .prepare(
+        "INSERT INTO customers (name, company, title, needed_product, email, address, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))"
+      )
+      .run(
+        'Fresh CRM Lead',
+        'Realtime Piping GmbH',
+        'Director',
+        '316L',
+        'fresh@realtime-piping.de',
+        'Munich, Germany',
+        'Added directly in CardCRM after Outreach startup.'
+      );
+    const newCrmId = insInfo.lastInsertRowid;
+
+    // Without manually calling /api/analysis/sync, reading /api/analysis and /api/customers automatically syncs!
+    const autoAnData = await (await fetch(`${baseUrl}/api/analysis`, { headers: adminHeaders })).json();
+    const syncedLead = autoAnData.items.find((x) => x.customer_id === Number(newCrmId));
+    assert.ok(syncedLead, 'Newly inserted CRM customer must auto-sync into analyzed_customers.db');
+    assert.equal(syncedLead.email, 'fresh@realtime-piping.de');
+
+    const autoCustData = await (await fetch(`${baseUrl}/api/customers`, { headers: adminHeaders })).json();
+    assert.ok(autoCustData.items.some((x) => x.id === Number(newCrmId) && x.analysis?.customer_id === Number(newCrmId)));
+
+    // Updating email/company in CRM auto-updates analyzed_customers.db too
+    crmWriter
+      .prepare("UPDATE customers SET email = ?, needed_product = ? WHERE id = ?")
+      .run('updated@realtime-piping.de', 'Copper US', newCrmId);
+    const syncStatusRes = await (await fetch(`${baseUrl}/api/sync/status`, { headers: adminHeaders })).json();
+    assert.equal(syncStatusRes.changed, true);
+    const updatedLead = (await (await fetch(`${baseUrl}/api/analysis`, { headers: adminHeaders })).json()).items.find(
+      (x) => x.customer_id === Number(newCrmId)
+    );
+    assert.equal(updatedLead.email, 'updated@realtime-piping.de');
+
+    // Deleting customer in CRM removes stale record from analyzed_customers.db
+    crmWriter.prepare('DELETE FROM customers WHERE id = ?').run(newCrmId);
+    crmWriter.close();
+    const afterDelAn = await (await fetch(`${baseUrl}/api/analysis`, { headers: adminHeaders })).json();
+    assert.equal(afterDelAn.items.some((x) => x.customer_id === Number(newCrmId)), false);
+  } finally {
+    server.close();
+    store.close();
+    analysisStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseEmlBuffer decodes RFC2047 headers, quoted-printable, and HTML-to-text cleanly', () => {
+  const gbkSubjectB64 = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x20, 0x45, 0x4d, 0x4c]).toString('base64'); // "中文 EML"
+  const raw = [
+    `Subject: =?GBK?B?${gbkSubjectB64}?=`,
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    'Hello {{greeting_name}},=0D=0AThis is a test=20line.',
+  ].join('\r\n');
+
+  const parsed = parseEmlBuffer(Buffer.from(raw, 'utf8'), 'sample.eml');
+  assert.equal(parsed.subject, '中文 EML');
+  assert.match(parsed.body, /Hello \{\{greeting_name\}\},/);
+  assert.match(parsed.body, /This is a test line\./);
+});
+
+test('CRMReader safely reads live CardCRM database in readonly mode if present', () => {
+  const liveDb = '/Users/oklou/.gemini/antigravity/scratch/card-crm/data/crm.db';
+  if (!fs.existsSync(liveDb)) return;
+  const reader = new CRMReader(liveDb);
+  const status = reader.testConnection();
+  assert.equal(status.ok, true);
+  assert.ok(status.totalCustomers >= 0);
+});
