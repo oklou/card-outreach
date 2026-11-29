@@ -831,23 +831,51 @@ function getCheckedAttachmentIds(containerId) {
   return Array.from($(containerId).querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value));
 }
 
-function renderCcSelector(checksContainerId, extraInputId) {
+function renderCcSelector(checksContainerId, extraInputId, { preserveChecked = null, clearExtra = true } = {}) {
   const el = $(checksContainerId);
   if (!el) return;
-  if (extraInputId && $(extraInputId)) $(extraInputId).value = '';
+  if (clearExtra && extraInputId && $(extraInputId)) $(extraInputId).value = '';
   if (!state.ccContacts.length) {
     el.innerHTML = '<span class="muted small">暂无可选抄送邮箱，可在下方输入并点击「+ 加入抄送列表」</span>';
     return;
   }
+  const checkedSet = preserveChecked instanceof Set ? preserveChecked : null;
   el.innerHTML = state.ccContacts
-    .map(
-      (c) => `
-      <label class="checkbox-inline" style="background:#fff;border:1px solid var(--border);padding:4px 9px;border-radius:8px;">
-        <input type="checkbox" value="${escapeHtml(c.email)}" ${c.auto_check ? 'checked' : ''} />
-        <span>${escapeHtml(c.name ? `${c.name} <${c.email}>` : c.email)}${c.auto_check ? ' ★' : ''}</span>
-      </label>`
-    )
+    .map((c) => {
+      const isChecked = checkedSet ? checkedSet.has(c.email) : Boolean(c.auto_check);
+      return `
+      <div class="cc-chip-pill" style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border);padding:4px 8px;border-radius:8px;">
+        <label class="checkbox-inline" style="margin:0;cursor:pointer;">
+          <input type="checkbox" value="${escapeHtml(c.email)}" ${isChecked ? 'checked' : ''} />
+          <span>${escapeHtml(c.name ? `${c.name} <${c.email}>` : c.email)}${c.auto_check ? ' ★' : ''}</span>
+        </label>
+        <button type="button" class="del-cc-chip-btn" data-id="${c.id}" data-email="${escapeHtml(c.email)}" title="删除此抄送邮箱" aria-label="删除抄送邮箱 ${escapeHtml(c.email)}" style="border:none;background:transparent;color:#94a3b8;cursor:pointer;font-size:14px;line-height:1;padding:0 2px;">×</button>
+      </div>`;
+    })
     .join('');
+
+  el.querySelectorAll('.del-cc-chip-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const delId = Number(btn.dataset.id);
+      const delEmail = btn.dataset.email || '';
+      const keptChecked = new Set(
+        Array.from(el.querySelectorAll('input[type="checkbox"]:checked'))
+          .map((cb) => cb.value)
+          .filter((v) => v !== delEmail)
+      );
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/cc-contacts/${delId}`, { method: 'DELETE' });
+        state.ccContacts = res.ccContacts || [];
+        renderCcSelector(checksContainerId, extraInputId, { preserveChecked: keptChecked, clearExtra: false });
+        renderCcContactsList();
+        showToast('已删除抄送邮箱', 'success');
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message, 'error');
+      }
+    });
+  });
 }
 
 function getSelectedCcString(checksContainerId, extraInputId) {
@@ -2871,6 +2899,9 @@ function bindEvents() {
       return;
     }
     try {
+      const keptChecked = new Set(
+        Array.from($('compose-cc-checks')?.querySelectorAll('input[type="checkbox"]:checked') || []).map((cb) => cb.value)
+      );
       let latestList = state.ccContacts;
       for (const em of emails) {
         const res = await api('/api/cc-contacts', {
@@ -2878,9 +2909,11 @@ function bindEvents() {
           body: { email: em, name: '', auto_check: true },
         });
         latestList = res.ccContacts || latestList;
+        keptChecked.add(res.item?.email || em);
       }
       state.ccContacts = latestList;
-      renderCcSelector('compose-cc-checks', 'compose-cc-extra');
+      renderCcSelector('compose-cc-checks', 'compose-cc-extra', { preserveChecked: keptChecked, clearExtra: true });
+      renderCcContactsList();
       showToast('已保存到可选抄送对象列表', 'success');
     } catch (err) {
       showToast(err.message, 'error');

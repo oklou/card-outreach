@@ -1116,6 +1116,24 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     assert.match(sizeSent.html, /style="[^"]*width:300px/);
     assert.match(sizeSent.html, /style="[^"]*max-width:100%/);
     assert.match(sizeSent.html, /style="[^"]*height:auto/);
+
+    // Verify CC contacts can be added and deleted cleanly for send modals
+    const addCcRes = await fetch(`${baseUrl}/api/cc-contacts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email: 'cc-test@zeptech.com', name: 'Sales Director', auto_check: true }),
+    });
+    assert.equal(addCcRes.status, 201);
+    const addCcJson = await addCcRes.json();
+    assert.ok(addCcJson.ccContacts.some((c) => c.email === 'cc-test@zeptech.com'));
+    const delCcRes = await fetch(`${baseUrl}/api/cc-contacts/${addCcJson.item.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delCcRes.status, 200);
+    const delCcJson = await delCcRes.json();
+    assert.equal(delCcJson.ok, true);
+    assert.ok(!delCcJson.ccContacts.some((c) => c.email === 'cc-test@zeptech.com'));
   } finally {
     server.close();
     store.close();
