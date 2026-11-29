@@ -2167,7 +2167,7 @@ export function createApp({
         // ignore
       }
     }
-    res.json({ ok: true, attachments: store.listAttachments() });
+    res.json({ ok: true, attachments: store.listAttachments(), templates: store.listTemplates() });
   });
 
   // Send Logs

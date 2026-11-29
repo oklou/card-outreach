@@ -65,11 +65,15 @@ function wrapEmailPreviewDoc(innerHtml = '') {
 function insertHtmlIntoEditor(textareaId, snippet) {
   const ta = $(textareaId);
   if (!ta) return;
-  const start = ta.selectionStart ?? ta.value.length;
-  const end = ta.selectionEnd ?? ta.value.length;
+  const isVisible = ta.offsetParent !== null;
+  const hasCursor = isVisible && (document.activeElement === ta || (ta.selectionStart ?? 0) > 0);
+  const start = hasCursor ? ta.selectionStart ?? ta.value.length : ta.value.length;
+  const end = hasCursor ? ta.selectionEnd ?? ta.value.length : ta.value.length;
   ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end);
-  ta.focus();
-  ta.selectionStart = ta.selectionEnd = start + snippet.length;
+  if (isVisible) {
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = start + snippet.length;
+  }
 }
 
 async function uploadImageAttachment(file) {
@@ -744,12 +748,14 @@ function renderAttachmentCheckboxes(containerId, selectedIds = new Set()) {
     .map((a) => {
       const isImg = isImageMime(a.mime_type, a.original_name);
       return `
-      <label class="checkbox-inline" style="background:#f8fafc;border:1px solid var(--border);padding:5px 10px;border-radius:8px;gap:8px;">
-        <input type="checkbox" value="${a.id}" ${selectedIds.has(a.id) ? 'checked' : ''} />
-        ${isImg ? `<img src="/api/attachments/${a.id}/content" alt="" style="width:26px;height:26px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;" />` : '<span>📎</span>'}
-        <span>${escapeHtml(a.original_name)}${isImg ? ' <span class="muted small">(内嵌正文图)</span>' : ''}</span>
-        ${allowEmbed && isImg ? `<button type="button" class="btn btn-sm btn-outline embed-img-btn" data-att-id="${a.id}" style="padding:2px 7px;font-size:0.74rem;">调整排版位置</button>` : ''}
-      </label>`;
+      <div class="checkbox-inline" style="background:#f8fafc;border:1px solid var(--border);padding:5px 10px;border-radius:8px;gap:8px;">
+        <label class="checkbox-inline" style="margin:0;cursor:pointer;gap:6px;">
+          <input type="checkbox" value="${a.id}" ${selectedIds.has(a.id) ? 'checked' : ''} />
+          ${isImg ? `<img src="/api/attachments/${a.id}/content" alt="" style="width:26px;height:26px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;" />` : '<span>📎</span>'}
+          <span>${escapeHtml(a.original_name)}${isImg ? ' <span class="muted small">(内嵌正文图)</span>' : ''}</span>
+        </label>
+        ${allowEmbed && isImg ? `<button type="button" class="btn btn-sm btn-outline embed-img-btn" data-att-id="${a.id}" style="padding:2px 7px;font-size:0.74rem;">嵌入正文</button>` : ''}
+      </div>`;
     })
     .join('');
 
@@ -1050,12 +1056,13 @@ function embedAttachmentImageIntoTemplate(attId) {
   if (!$('tpl-html').value.trim()) {
     syncPlainTextToTemplateHtml(true);
   }
+  setTemplateEditorMode('html');
   const imgTag = `\n<p><img src="/api/attachments/${att.id}/content" alt="${escapeHtml(att.original_name)}" style="max-width:560px;height:auto;border-radius:6px;" /></p>\n`;
   insertHtmlIntoEditor('tpl-html', imgTag);
   updateTplHtmlBadge();
-  setTemplateEditorMode('html');
   scheduleTemplatePreview(50);
-  showToast(`已将图片「${att.original_name}」插入模板正文 HTML`, 'success');
+  $('tpl-preview-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  showToast(`已将图片「${att.original_name}」插入模板正文 HTML，点击「保存模板与绑定」即可生效`, 'success');
 }
 
 function scheduleTemplatePreview(delay = 220) {
@@ -1311,10 +1318,24 @@ function renderAttachmentLibrary() {
 
   el.querySelectorAll('.del-att-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      await api(`/api/attachments/${btn.dataset.id}`, { method: 'DELETE' });
-      await loadTemplatesAndAttachments();
-      renderTemplatesTab();
-      showToast('附件已删除');
+      const delId = Number(btn.dataset.id);
+      const checkedBefore = new Set(getCheckedAttachmentIds('tpl-attachment-checks').filter((x) => x !== delId));
+      const res = await api(`/api/attachments/${delId}`, { method: 'DELETE' });
+      state.attachments = res.attachments || [];
+      if (res.templates) state.templates = res.templates;
+      // Clean dead <img> reference from current editor HTML without overwriting other unsaved edits
+      const deadImgRe = new RegExp(
+        `<p\\b[^>]*>\\s*<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${delId}\\/content[^"']*["'][^>]*>\\s*<\\/p>|<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${delId}\\/content[^"']*["'][^>]*>`,
+        'gi'
+      );
+      if ($('tpl-html')) {
+        $('tpl-html').value = $('tpl-html').value.replace(deadImgRe, '').trim();
+        updateTplHtmlBadge();
+      }
+      renderAttachmentCheckboxes('tpl-attachment-checks', checkedBefore);
+      renderAttachmentLibrary();
+      scheduleTemplatePreview(30);
+      showToast('附件已删除并自动清理失效图片引用');
     });
   });
 }
@@ -2254,6 +2275,14 @@ function bindEvents() {
   $('template-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const id = $('tpl-id').value;
+    const bodyVal = $('tpl-body').value.trim();
+    const htmlVal = $('tpl-html').value.trim();
+    if (!bodyVal && !htmlVal) {
+      setTemplateEditorMode('text');
+      $('tpl-body').focus();
+      showToast('请填写邮件正文模板或 HTML 富文本正文', 'error');
+      return;
+    }
     const customType = $('tpl-contact-type-custom').value.trim();
     const selectType = $('tpl-contact-type-select').value.trim();
     const payload = {
@@ -2267,8 +2296,8 @@ function bindEvents() {
       is_active: $('tpl-active').checked,
       is_default: $('tpl-default').checked,
       subject_template: $('tpl-subject').value.trim(),
-      body_template: $('tpl-body').value.trim(),
-      html_template: $('tpl-html').value.trim(),
+      body_template: bodyVal,
+      html_template: htmlVal,
       attachment_ids: getCheckedAttachmentIds('tpl-attachment-checks').join(', '),
     };
 
@@ -2320,10 +2349,12 @@ function bindEvents() {
     const fd = new FormData();
     fd.append('file', file);
     try {
-      await api('/api/attachments', { method: 'POST', body: fd });
-      await loadTemplatesAndAttachments();
-      renderTemplatesTab();
-      showToast('附件上传成功', 'success');
+      const checkedBefore = new Set(getCheckedAttachmentIds('tpl-attachment-checks'));
+      const res = await api('/api/attachments', { method: 'POST', body: fd });
+      state.attachments = res.attachments || [];
+      renderAttachmentCheckboxes('tpl-attachment-checks', checkedBefore);
+      renderAttachmentLibrary();
+      showToast('附件上传成功（图片可勾选或点击「插入当前模板」）', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {

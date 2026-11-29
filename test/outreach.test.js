@@ -988,6 +988,73 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     assert.match(imgSendCall.html, new RegExp(`cid:att-${sigAttId}@cardoutreach`));
     assert.equal(imgSendCall.inlineAttachments.length, 1);
     assert.equal(imgSendCall.inlineAttachments[0].id, sigAttId);
+
+    // Regression: deleting a previously embedded signature image cleans dead references and allows re-uploading & re-embedding
+    const tplHtmlEmbedRes = await fetch(`${baseUrl}/api/templates/${plainTplWithImg.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        name: plainTplWithImg.name,
+        subject_template: plainTplWithImg.subject_template,
+        body_template: plainTplWithImg.body_template,
+        html_template: `<p>Dear {{greeting_name}},</p><p><img src="/api/attachments/${sigAttId}/content" alt="zep_signature_banner.png" style="max-width:100%;height:auto;" /></p>`,
+        attachment_ids: String(sigAttId),
+      }),
+    });
+    assert.equal(tplHtmlEmbedRes.status, 200);
+
+    const delSigRes = await fetch(`${baseUrl}/api/attachments/${sigAttId}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delSigRes.status, 200);
+    const delSigJson = await delSigRes.json();
+    assert.equal(delSigJson.ok, true);
+    const cleanedTpl = delSigJson.templates.find((t) => t.id === plainTplWithImg.id);
+    assert.ok(cleanedTpl);
+    assert.equal(cleanedTpl.attachment_ids, '');
+    assert.ok(!cleanedTpl.html_template.includes(`/api/attachments/${sigAttId}/content`));
+
+    // Re-upload a fresh signature image and re-embed into the same template
+    const attFd2 = new FormData();
+    attFd2.append('file', new Blob([sigPng], { type: 'image/png' }), 'zep_signature_banner_v2.png');
+    const upRes2 = await fetch(`${baseUrl}/api/attachments`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: attFd2,
+    });
+    assert.equal(upRes2.status, 201);
+    const newSigAttId = (await upRes2.json()).item.id;
+
+    const reEmbedRes = await fetch(`${baseUrl}/api/templates/${plainTplWithImg.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        name: plainTplWithImg.name,
+        subject_template: plainTplWithImg.subject_template,
+        body_template: '',
+        html_template: `<p>Dear {{greeting_name}},</p><p><img src="/api/attachments/${newSigAttId}/content" alt="zep_signature_banner_v2.png" style="max-width:100%;height:auto;" /></p>`,
+        attachment_ids: String(newSigAttId),
+      }),
+    });
+    assert.equal(reEmbedRes.status, 200);
+
+    const singleReEmbedRes = await fetch(`${baseUrl}/api/send/single`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerId: targets[0].id,
+        templateId: plainTplWithImg.id,
+        senderId: sndJson.sender.id,
+        enrollFollowup: false,
+      }),
+    });
+    assert.equal(singleReEmbedRes.status, 200);
+    const reEmbedCall = sentCalls[sentCalls.length - 1];
+    assert.match(reEmbedCall.html, new RegExp(`cid:att-${newSigAttId}@cardoutreach`));
+    assert.ok(!reEmbedCall.html.includes(`/api/attachments/${sigAttId}/content`));
+    assert.equal(reEmbedCall.inlineAttachments.length, 1);
+    assert.equal(reEmbedCall.inlineAttachments[0].id, newSigAttId);
   } finally {
     server.close();
     store.close();

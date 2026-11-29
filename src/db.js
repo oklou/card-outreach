@@ -812,9 +812,62 @@ export class OutreachStore {
   }
 
   deleteAttachment(id) {
-    const row = this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(Number(id));
+    const numId = Number(id);
+    const row = this.db.prepare('SELECT * FROM attachments WHERE id = ?').get(numId);
     if (!row) return null;
-    this.db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
+
+    const stripDeadImg = (html = '') =>
+      String(html || '')
+        .replace(
+          new RegExp(`<p\\b[^>]*>\\s*<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${numId}\\/content[^"']*["'][^>]*>\\s*<\\/p>`, 'gi'),
+          ''
+        )
+        .replace(
+          new RegExp(`<div\\b[^>]*>\\s*<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${numId}\\/content[^"']*["'][^>]*>\\s*<\\/div>`, 'gi'),
+          ''
+        )
+        .replace(
+          new RegExp(`<img\\b[^>]*src=["'][^"']*\\/api\\/attachments\\/${numId}\\/content[^"']*["'][^>]*>`, 'gi'),
+          ''
+        )
+        .trim();
+
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
+
+      // Clean deleted attachment id and dead <img> references from all templates
+      const tpls = this.db.prepare('SELECT id, attachment_ids, html_template FROM templates').all();
+      const updTpl = this.db.prepare('UPDATE templates SET attachment_ids = ?, html_template = ? WHERE id = ?');
+      for (const t of tpls) {
+        const ids = String(t.attachment_ids || '')
+          .split(/[,，]/)
+          .map((x) => x.trim())
+          .filter((x) => x && Number(x) !== numId);
+        const nextIds = ids.join(', ');
+        const nextHtml = stripDeadImg(t.html_template || '');
+        if (nextIds !== String(t.attachment_ids || '').trim() || nextHtml !== String(t.html_template || '').trim()) {
+          updTpl.run(nextIds, nextHtml, t.id);
+        }
+      }
+
+      // Clean dead signature <img> references from sender_accounts & global settings
+      const senders = this.db.prepare('SELECT id, signature FROM sender_accounts').all();
+      const updSnd = this.db.prepare('UPDATE sender_accounts SET signature = ? WHERE id = ?');
+      for (const s of senders) {
+        const nextSig = stripDeadImg(s.signature || '');
+        if (nextSig !== String(s.signature || '').trim()) {
+          updSnd.run(nextSig, s.id);
+        }
+      }
+      const sigSetting = this.db.prepare("SELECT value FROM settings WHERE key = 'signature'").get();
+      if (sigSetting?.value) {
+        const nextGlobalSig = stripDeadImg(sigSetting.value);
+        if (nextGlobalSig !== sigSetting.value) {
+          this.db.prepare("UPDATE settings SET value = ? WHERE key = 'signature'").run(nextGlobalSig);
+        }
+      }
+    });
+    tx();
     return row;
   }
 
