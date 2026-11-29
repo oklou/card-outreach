@@ -8,9 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { CRMReader, parseMultiValues } from './crm-reader.js';
 import { initOutreachDatabase } from './db.js';
 import { initAnalyzedDatabase } from './analysis-db.js';
-import { analyzeCustomerWithLLM, LLM_PRESETS } from './analyzer.js';
+import {
+  analyzeCustomerWithLLM,
+  classifyInboundReplyWithAI,
+  generateFollowupWithAI,
+  LLM_PRESETS,
+} from './analyzer.js';
 import { matchTemplateForCustomer, polishEmailWithAI, renderTemplate, plainTextBodyToHtml } from './matcher.js';
 import { parseEmlBuffer, sanitizeEmailHtml } from './eml-parser.js';
+import {
+  fetchRecentInboxMessages,
+  isImapConfigured,
+  resolveImapConfig,
+  verifyImapConnection,
+} from './imap-client.js';
 import {
   isSmtpConfigured,
   normalizeEmailList,
@@ -32,14 +43,33 @@ function maskSecret(str) {
 
 function sanitizeSenderAccount(acc) {
   if (!acc) return null;
+  const resolvedImap = resolveImapConfig(acc);
   return {
     ...acc,
     smtp_pass: acc.smtp_pass ? maskSecret(acc.smtp_pass) : '',
     smtp_pass_set: Boolean(acc.smtp_pass),
     smtp_secure: Boolean(acc.smtp_secure),
+    imap_pass: acc.imap_pass ? maskSecret(acc.imap_pass) : '',
+    imap_pass_set: Boolean(acc.imap_pass),
+    imap_secure: acc.imap_secure === undefined ? true : Boolean(acc.imap_secure),
+    effective_imap_host: resolvedImap.host,
     is_default: Boolean(acc.is_default),
     is_active: Boolean(acc.is_active),
   };
+}
+
+function isWithinWorkingHours(settings = {}, now = new Date()) {
+  if (settings.followup_work_hours_only === 'false') return true;
+  const day = now.getDay(); // 0 = Sun, 6 = Sat
+  if (day === 0 || day === 6) return false;
+  const start = Number.isFinite(Number(settings.followup_work_start_hour))
+    ? Number(settings.followup_work_start_hour)
+    : 9;
+  const end = Number.isFinite(Number(settings.followup_work_end_hour))
+    ? Number(settings.followup_work_end_hour)
+    : 18;
+  const hour = now.getHours();
+  return hour >= start && hour < end;
 }
 
 function sleep(ms) {
@@ -52,8 +82,16 @@ export function createApp({
   publicDir = path.join(ROOT_DIR, 'public'),
   defaultCrmDbPath = process.env.CRM_DB_PATH || DEFAULT_CRM_DB,
   mailerImpl = { verifySmtpConnection, sendOutreachEmail },
-  analyzerImpl = { analyzeCustomerWithLLM },
+  imapImpl = { verifyImapConnection, fetchRecentInboxMessages },
+  analyzerImpl = {},
 } = {}) {
+  const effectiveAnalyzer = {
+    analyzeCustomerWithLLM,
+    classifyInboundReplyWithAI,
+    generateFollowupWithAI,
+    ...analyzerImpl,
+  };
+  analyzerImpl = effectiveAnalyzer;
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(attachmentsDir, { recursive: true });
 
@@ -91,6 +129,16 @@ export function createApp({
       ai_model: s.ai_model || process.env.AI_MODEL || inheritedAI.ai_model || '',
       followup_auto_enroll: s.followup_auto_enroll ?? 'true',
       followup_auto_send: s.followup_auto_send ?? 'false',
+      followup_use_ai: s.followup_use_ai ?? 'true',
+      followup_work_hours_only: s.followup_work_hours_only ?? 'true',
+      followup_work_start_hour: s.followup_work_start_hour ?? '9',
+      followup_work_end_hour: s.followup_work_end_hour ?? '18',
+      imap_monitor_enabled: s.imap_monitor_enabled ?? 'true',
+      imap_poll_interval_minutes: s.imap_poll_interval_minutes ?? '15',
+      ooo_defer_days: s.ooo_defer_days ?? '5',
+      reply_notify_emails: s.reply_notify_emails ?? '',
+      imap_last_scan_at: s.imap_last_scan_at ?? '',
+      imap_last_scan_summary: s.imap_last_scan_summary ?? '',
     };
   }
 
@@ -979,6 +1027,17 @@ export function createApp({
       res.json({ ok: true, sentTest: false });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/senders/:id/test-imap', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const acc = store.getSenderAccount(req.params.id);
+      if (!acc) return res.status(404).json({ error: '发件邮箱账号不存在' });
+      const info = await imapImpl.verifyImapConnection(acc);
+      res.json({ ok: true, ...info });
+    } catch (err) {
+      res.status(400).json({ error: `IMAP 连接失败：${err.message}` });
     }
   });
 
@@ -2233,8 +2292,223 @@ export function createApp({
     }
   });
 
+  app.post('/api/senders/:id/test-imap', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const acc = store.getSenderAccount(req.params.id);
+      if (!acc) return res.status(404).json({ error: '发件邮箱账号不存在' });
+      const info = await imapImpl.verifyImapConnection(acc);
+      res.json({ ok: true, ...info });
+    } catch (err) {
+      res.status(400).json({ error: `IMAP 连接失败：${err.message}` });
+    }
+  });
+
+  // --- Reply Monitoring Stream (IMAP 15分钟定时扫描 + AI 意图识别) ---
+  async function runReplyMonitorScan({ dryRunNotify = false } = {}) {
+    const settings = getEffectiveSettings();
+    const accounts = store.listSenderAccounts({ activeOnly: true }).map((a) => ({
+      raw: a,
+      imap: resolveImapConfig(a),
+      smtp: senderAccountToSettings(a, settings),
+    }));
+
+    if (isSmtpConfigured(settings)) {
+      const globalEmail = String(settings.sender_email || settings.smtp_user || '').trim().toLowerCase();
+      if (!accounts.some((x) => String(x.raw.email || '').trim().toLowerCase() === globalEmail)) {
+        accounts.push({
+          raw: settings,
+          imap: resolveImapConfig(settings),
+          smtp: settings,
+        });
+      }
+    }
+
+    const activeImapAccounts = accounts.filter((a) => isImapConfigured(a.imap));
+    const summary = {
+      scannedAccounts: activeImapAccounts.length,
+      fetchedMessages: 0,
+      processedReplies: 0,
+      humanReplies: 0,
+      oooDeferred: 0,
+      bounced: 0,
+      errors: [],
+      events: [],
+    };
+
+    for (const acc of activeImapAccounts) {
+      let messages = [];
+      try {
+        messages = await imapImpl.fetchRecentInboxMessages(acc.raw, { lookbackDays: 14, maxMessages: 80 });
+      } catch (err) {
+        summary.errors.push(`${acc.imap.accountEmail || acc.imap.host}: ${err.message}`);
+        continue;
+      }
+
+      const ownEmail = String(acc.imap.accountEmail || acc.imap.user || '').trim().toLowerCase();
+      summary.fetchedMessages += messages.length;
+
+      for (const msg of messages) {
+        const fromLower = String(msg.fromEmail || '').trim().toLowerCase();
+        if (fromLower && ownEmail && fromLower === ownEmail) continue;
+
+        if (
+          store.hasInboundEventProcessed({
+            accountEmail: acc.imap.accountEmail || acc.imap.user,
+            messageId: msg.messageId,
+            imapUid: msg.uid,
+          })
+        ) {
+          continue;
+        }
+
+        const matched = store.findFollowupForInbound({
+          inReplyTo: msg.inReplyTo,
+          references: msg.references,
+          fromEmail: msg.fromEmail,
+          bodyText: msg.bodyText,
+          subject: msg.subject,
+        });
+        if (!matched) continue;
+
+        const cls = await analyzerImpl.classifyInboundReplyWithAI(
+          {
+            fromEmail: msg.fromEmail,
+            subject: msg.subject,
+            bodyText: msg.bodyText,
+            followup: matched.followup,
+            aiSettings: settings,
+            defaultOooDeferDays: Number(settings.ooo_defer_days) || 5,
+          },
+          { allowFallback: true }
+        );
+
+        let actionTaken = '记录来信（无需更改跟进状态）';
+        let notifiedEmails = [];
+
+        if (cls.intent === 'out_of_office') {
+          const updated = store.applyInboundOutcome(matched.followup.id, {
+            intent: 'out_of_office',
+            subject: msg.subject,
+            snippet: cls.summary || msg.bodyText.slice(0, 240),
+            messageId: msg.messageId,
+            receivedAt: msg.receivedAt,
+            deferDays: cls.deferDays || Number(settings.ooo_defer_days) || 5,
+          });
+          summary.oooDeferred += 1;
+          summary.processedReplies += 1;
+          actionTaken = `识别为休假自动回复，已顺延至 ${updated?.defer_until || ''}`;
+        } else if (cls.intent === 'bounce') {
+          store.applyInboundOutcome(matched.followup.id, {
+            intent: 'bounce',
+            subject: msg.subject,
+            snippet: cls.summary || msg.bodyText.slice(0, 240),
+            messageId: msg.messageId,
+            receivedAt: msg.receivedAt,
+            bounceReason: cls.bounceReason || msg.subject,
+          });
+          summary.bounced += 1;
+          summary.processedReplies += 1;
+          actionTaken = '识别为系统退信，已标记为「退信」并停止自动跟进';
+        } else if (cls.intent === 'human_reply') {
+          store.applyInboundOutcome(matched.followup.id, {
+            intent: 'human_reply',
+            subject: msg.subject,
+            snippet: cls.summary || msg.bodyText.slice(0, 300),
+            messageId: msg.messageId,
+            receivedAt: msg.receivedAt,
+          });
+          summary.humanReplies += 1;
+          summary.processedReplies += 1;
+          actionTaken = '识别为客户真人回复，已更新状态为「已回复」';
+
+          // Notify designated sales personnel via email
+          let notifyTargets = normalizeEmailList(settings.reply_notify_emails);
+          if (!notifyTargets.length) {
+            notifyTargets = normalizeEmailList([
+              matched.followup.sender_email,
+              acc.smtp.sender_email || acc.smtp.smtp_user,
+              ...store.getDefaultAutoCcEmails(),
+            ]);
+          }
+          if (notifyTargets.length) {
+            const notifySubject = `[CardOutreach 客户已回复] ${matched.followup.customer_company || matched.followup.customer_name || matched.followup.customer_email}`;
+            const notifyBody = [
+              `客户回复提醒（系统已自动停止后续跟进邮件）：`,
+              ``,
+              `• 客户姓名：${matched.followup.customer_name || '未命名'}`,
+              `• 客户公司：${matched.followup.customer_company || '未填写'}`,
+              `• 客户邮箱：${matched.followup.customer_email}`,
+              `• 原开发信主题：${matched.followup.original_subject}`,
+              `• 来信主题：${msg.subject || '(无主题)'}`,
+              `• 回复时间：${msg.receivedAt || new Date().toLocaleString('zh-CN')}`,
+              `• AI 摘要：${cls.summary || cls.reason || ''}`,
+              ``,
+              `来信内容节选：`,
+              `${String(msg.bodyText || '').slice(0, 1000)}`,
+            ].join('\n');
+
+            for (const target of notifyTargets) {
+              try {
+                await mailerImpl.sendOutreachEmail({
+                  settings: acc.smtp,
+                  to: target,
+                  subject: notifySubject,
+                  text: notifyBody,
+                  dryRun: Boolean(dryRunNotify),
+                });
+                notifiedEmails.push(target);
+              } catch (notifyErr) {
+                summary.errors.push(`通知销售 ${target} 失败: ${notifyErr.message}`);
+              }
+            }
+            if (notifiedEmails.length) {
+              actionTaken += `并已通知销售 (${notifiedEmails.join(', ')})`;
+            }
+          }
+        }
+
+        const evt = store.recordInboundEvent({
+          followup_id: matched.followup.id,
+          customer_id: matched.followup.customer_id,
+          account_email: acc.imap.accountEmail || acc.imap.user,
+          imap_uid: msg.uid,
+          message_id: msg.messageId,
+          in_reply_to: msg.inReplyTo,
+          from_email: msg.fromEmail,
+          subject: msg.subject,
+          body_snippet: String(msg.bodyText || '').slice(0, 500),
+          received_at: msg.receivedAt,
+          intent: cls.intent,
+          confidence: cls.confidence,
+          ai_reason: cls.reason,
+          action_taken: actionTaken,
+          notified_emails: notifiedEmails.join(', '),
+        });
+        summary.events.push(evt);
+      }
+    }
+
+    const scanTime = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const scanText = `扫描 ${summary.scannedAccounts} 个邮箱，读取 ${summary.fetchedMessages} 封，处理 ${summary.processedReplies} 条匹配反馈（真人回复 ${summary.humanReplies} / 休假顺延 ${summary.oooDeferred} / 退信 ${summary.bounced}）`;
+    store.saveSettings({ imap_last_scan_at: scanTime, imap_last_scan_summary: scanText });
+
+    if (summary.processedReplies > 0) {
+      broadcastSse('followup_updated', {
+        type: 'imap_scan',
+        ...summary,
+        stats: store.getFollowupStats(),
+      });
+    }
+
+    return {
+      ...summary,
+      scanTime,
+      scanSummary: scanText,
+    };
+  }
+
   // --- Follow-up Tracking & Scheduled Threaded Replies (定时跟踪回复) ---
-  function buildFollowupMessage(followup, settings) {
+  async function buildFollowupMessage(followup, settings, { useAi = false } = {}) {
     const activeSteps = store.listFollowupSteps({ activeOnly: true });
     const step = activeSteps[Number(followup.current_round || 0)] || activeSteps[activeSteps.length - 1];
     if (!step) throw new Error('暂无可用的跟进回复模板轮次');
@@ -2260,16 +2534,39 @@ export function createApp({
       settings,
     });
 
+    const roundNum = Number(followup.current_round || 0) + 1;
+    let bodyCore = '';
+    let aiModelUsed = '';
+
+    if (useAi && followup.original_body) {
+      const aiRes = await analyzerImpl.generateFollowupWithAI({
+        customer,
+        followup,
+        roundNum,
+        step,
+        senderProfile: resolvedMailer.smtpSettings,
+        aiSettings: settings,
+        allowFallback: true,
+      });
+      if (aiRes?.body) {
+        bodyCore = aiRes.body;
+        aiModelUsed = aiRes.modelUsed || '';
+      }
+    }
+
     const rendered = renderTemplate(
       { subject_template: followup.original_subject, body_template: step.body_template },
       customer,
       resolvedMailer.smtpSettings
     );
+    if (!bodyCore) {
+      bodyCore = rendered.body;
+    }
 
     const origSubj = String(followup.original_subject || '').trim() || 'Following up';
     const replySubject = /^re:/i.test(origSubj) ? origSubj : `${step.subject_prefix || 'Re: '}${origSubj}`;
 
-    let replyBody = rendered.body;
+    let replyBody = bodyCore;
     if (step.include_quote && followup.original_body) {
       const quoted = String(followup.original_body)
         .split('\n')
@@ -2284,19 +2581,30 @@ export function createApp({
       resolvedMailer,
       subject: replySubject,
       body: replyBody,
+      aiGenerated: Boolean(aiModelUsed),
+      aiModelUsed,
     };
   }
 
   async function executeFollowupSend(
     followup,
-    { dryRun = false, overrideSubject, overrideBody, cc, sentBy = '自动定时跟进' } = {}
+    { dryRun = false, overrideSubject, overrideBody, cc, useAi = false, sentBy = '自动定时跟进' } = {}
   ) {
     const settings = getEffectiveSettings();
-    const built = buildFollowupMessage(followup, settings);
+    const shouldUseAi = useAi || (overrideBody === undefined && settings.followup_use_ai !== 'false');
+    const built = await buildFollowupMessage(followup, settings, { useAi: shouldUseAi });
     const subject = String(overrideSubject ?? built.subject).trim();
     const body = String(overrideBody ?? built.body).trim();
-    const inReplyTo = followup.last_message_id || followup.root_message_id || '';
-    const references = followup.references_header || inReplyTo;
+    // Explicitly carry root original Message-ID into In-Reply-To / References Custom Headers
+    const inReplyTo = followup.root_message_id || followup.last_message_id || '';
+    const refParts = [
+      ...new Set(
+        [followup.root_message_id, ...String(followup.references_header || '').split(/\s+/), followup.last_message_id]
+          .map((x) => String(x || '').trim())
+          .filter(Boolean)
+      ),
+    ];
+    const references = refParts.join(' ');
     const ccList = normalizeEmailList(cc !== undefined ? cc : store.getDefaultAutoCcEmails()).filter(
       (e) => e.toLowerCase() !== String(followup.customer_email || '').trim().toLowerCase()
     );
@@ -2342,7 +2650,7 @@ export function createApp({
       contact_type: built.customer.contact_type || '',
       needed_product: built.customer.needed_product || built.customer.inferred_products || '',
       template_id: followup.template_id || null,
-      template_name: `第 ${roundNum} 次跟踪回复 (${built.step.name || ''})`,
+      template_name: `第 ${roundNum} 次跟踪回复${built.aiGenerated ? ' (AI生成)' : ''} (${built.step.name || ''})`,
       match_reason: `原邮件跟踪回复 (Round ${roundNum})`,
       subject,
       body,
@@ -2368,20 +2676,23 @@ export function createApp({
     return { log, followup: updatedFollowup };
   }
 
-  async function runDueFollowups({ dryRun = false, sentBy = '自动定时跟进' } = {}) {
+  async function runDueFollowups({ dryRun = false, useAi = true, sentBy = '自动定时跟进' } = {}) {
     const due = store.listDueFollowups();
     const results = [];
     let sent = 0;
     let failed = 0;
     for (const f of due) {
       try {
-        const res = await executeFollowupSend(f, { dryRun, sentBy });
+        const res = await executeFollowupSend(f, { dryRun, useAi, sentBy });
         sent += 1;
         results.push({ id: f.id, customer_name: f.customer_name, status: res.log.status, round: res.log.followup_round });
       } catch (err) {
         failed += 1;
         results.push({ id: f.id, customer_name: f.customer_name, status: 'failed', error: err.message });
       }
+    }
+    if (sent > 0) {
+      broadcastSse('followup_updated', { type: 'auto_followup', sent, stats: store.getFollowupStats() });
     }
     return { totalDue: due.length, sent, failed, results };
   }
@@ -2397,25 +2708,61 @@ export function createApp({
       }),
       steps: store.listFollowupSteps(),
       stats: store.getFollowupStats(),
+      inboundEvents: store.listInboundEvents(50),
       config: {
         followup_auto_enroll: settings.followup_auto_enroll !== 'false',
         followup_auto_send: settings.followup_auto_send === 'true',
+        followup_use_ai: settings.followup_use_ai !== 'false',
+        followup_work_hours_only: settings.followup_work_hours_only !== 'false',
+        followup_work_start_hour: Number(settings.followup_work_start_hour) || 9,
+        followup_work_end_hour: Number(settings.followup_work_end_hour) || 18,
+        imap_monitor_enabled: settings.imap_monitor_enabled !== 'false',
+        ooo_defer_days: Number(settings.ooo_defer_days) || 5,
+        reply_notify_emails: settings.reply_notify_emails || '',
+        imap_last_scan_at: settings.imap_last_scan_at || '',
+        imap_last_scan_summary: settings.imap_last_scan_summary || '',
       },
     });
   });
 
   app.put('/api/followups/steps', requireAuth, requireAdmin, (req, res) => {
     try {
-      const { steps, followup_auto_enroll, followup_auto_send } = req.body || {};
+      const {
+        steps,
+        followup_auto_enroll,
+        followup_auto_send,
+        followup_use_ai,
+        followup_work_hours_only,
+        followup_work_start_hour,
+        followup_work_end_hour,
+        imap_monitor_enabled,
+        ooo_defer_days,
+        reply_notify_emails,
+      } = req.body || {};
       if (steps) {
         store.saveFollowupSteps(steps);
       }
       const settingsToSave = {};
-      if (followup_auto_enroll !== undefined) {
-        settingsToSave.followup_auto_enroll = followup_auto_enroll ? 'true' : 'false';
+      if (followup_auto_enroll !== undefined) settingsToSave.followup_auto_enroll = followup_auto_enroll ? 'true' : 'false';
+      if (followup_auto_send !== undefined) settingsToSave.followup_auto_send = followup_auto_send ? 'true' : 'false';
+      if (followup_use_ai !== undefined) settingsToSave.followup_use_ai = followup_use_ai ? 'true' : 'false';
+      if (followup_work_hours_only !== undefined) {
+        settingsToSave.followup_work_hours_only = followup_work_hours_only ? 'true' : 'false';
       }
-      if (followup_auto_send !== undefined) {
-        settingsToSave.followup_auto_send = followup_auto_send ? 'true' : 'false';
+      if (followup_work_start_hour !== undefined) {
+        settingsToSave.followup_work_start_hour = String(Math.max(0, Math.min(23, Number(followup_work_start_hour) || 9)));
+      }
+      if (followup_work_end_hour !== undefined) {
+        settingsToSave.followup_work_end_hour = String(Math.max(1, Math.min(24, Number(followup_work_end_hour) || 18)));
+      }
+      if (imap_monitor_enabled !== undefined) {
+        settingsToSave.imap_monitor_enabled = imap_monitor_enabled ? 'true' : 'false';
+      }
+      if (ooo_defer_days !== undefined) {
+        settingsToSave.ooo_defer_days = String(Math.max(1, Number(ooo_defer_days) || 5));
+      }
+      if (reply_notify_emails !== undefined) {
+        settingsToSave.reply_notify_emails = String(reply_notify_emails || '').trim();
       }
       if (Object.keys(settingsToSave).length) {
         store.saveSettings(settingsToSave);
@@ -2427,10 +2774,32 @@ export function createApp({
         config: {
           followup_auto_enroll: effective.followup_auto_enroll !== 'false',
           followup_auto_send: effective.followup_auto_send === 'true',
+          followup_use_ai: effective.followup_use_ai !== 'false',
+          followup_work_hours_only: effective.followup_work_hours_only !== 'false',
+          followup_work_start_hour: Number(effective.followup_work_start_hour) || 9,
+          followup_work_end_hour: Number(effective.followup_work_end_hour) || 18,
+          imap_monitor_enabled: effective.imap_monitor_enabled !== 'false',
+          ooo_defer_days: Number(effective.ooo_defer_days) || 5,
+          reply_notify_emails: effective.reply_notify_emails || '',
         },
       });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/followups/scan-replies', requireAuth, async (req, res) => {
+    try {
+      const result = await runReplyMonitorScan({ dryRunNotify: Boolean(req.body?.dryRunNotify) });
+      res.json({
+        ok: true,
+        ...result,
+        stats: store.getFollowupStats(),
+        followups: store.listFollowups(),
+        inboundEvents: store.listInboundEvents(50),
+      });
+    } catch (err) {
+      res.status(500).json({ error: `IMAP 扫描异常: ${err.message}` });
     }
   });
 
@@ -2459,18 +2828,21 @@ export function createApp({
     }
   });
 
-  app.get('/api/followups/:id/preview', requireAuth, (req, res) => {
+  app.get('/api/followups/:id/preview', requireAuth, async (req, res) => {
     try {
       const f = store.getFollowup(req.params.id);
       if (!f) return res.status(404).json({ error: '跟进记录不存在' });
-      const built = buildFollowupMessage(f, getEffectiveSettings());
+      const useAi = req.query.useAi === 'true' || req.query.useAi === '1';
+      const built = await buildFollowupMessage(f, getEffectiveSettings(), { useAi });
       res.json({
         followup: f,
         step: built.step,
         subject: built.subject,
         body: built.body,
+        aiGenerated: built.aiGenerated,
+        aiModelUsed: built.aiModelUsed,
         sender: built.resolvedMailer.senderAccount ? sanitizeSenderAccount(built.resolvedMailer.senderAccount) : null,
-        inReplyTo: f.last_message_id || f.root_message_id || '',
+        inReplyTo: f.root_message_id || f.last_message_id || '',
       });
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -2553,6 +2925,8 @@ export function createApp({
     crmReader,
     getEffectiveSettings,
     runDueFollowups,
+    runReplyMonitorScan,
+    isWithinWorkingHours: () => isWithinWorkingHours(getEffectiveSettings()),
     ensureCrmSynced,
     startSyncWatcher,
     stopSyncWatcher,
@@ -2561,20 +2935,34 @@ export function createApp({
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const { app, crmReader, analysisStore, getEffectiveSettings, runDueFollowups, startSyncWatcher } = createApp();
+  const { app, crmReader, analysisStore, getEffectiveSettings, runDueFollowups, runReplyMonitorScan, startSyncWatcher } =
+    createApp();
   const PORT = Number(process.env.PORT) || 3100;
   const HOST = process.env.HOST || '0.0.0.0';
 
   startSyncWatcher();
 
-  // Background follow-up scheduler (checks every 60 seconds)
+  // Background follow-up scheduler (checks every 60s; executes during configured working hours)
   setInterval(() => {
-    if (getEffectiveSettings().followup_auto_send === 'true') {
-      runDueFollowups({ dryRun: false, sentBy: '自动定时跟进' }).catch((err) => {
-        console.warn('⚠️ 定时跟踪回复执行异常:', err.message);
-      });
+    const settings = getEffectiveSettings();
+    if (settings.followup_auto_send === 'true' && isWithinWorkingHours(settings)) {
+      runDueFollowups({ dryRun: false, useAi: settings.followup_use_ai !== 'false', sentBy: '自动定时跟进' }).catch(
+        (err) => {
+          console.warn('⚠️ 定时跟踪回复执行异常:', err.message);
+        }
+      );
     }
   }, 60 * 1000).unref();
+
+  // Reply status monitor scheduler (triggers every 15 minutes via IMAP + AI triage)
+  setInterval(() => {
+    const settings = getEffectiveSettings();
+    if (settings.imap_monitor_enabled !== 'false') {
+      runReplyMonitorScan({ dryRunNotify: false }).catch((err) => {
+        console.warn('⚠️ IMAP 回复监控异常:', err.message);
+      });
+    }
+  }, 15 * 60 * 1000).unref();
 
   app.listen(PORT, HOST, () => {
     const crm = crmReader.testConnection();

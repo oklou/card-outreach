@@ -740,3 +740,219 @@ test('CRMReader safely reads live CardCRM database in readonly mode if present',
   assert.equal(status.ok, true);
   assert.ok(status.totalCustomers >= 0);
 });
+
+test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates threaded follow-up', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-outreach-reply-track-'));
+  const crmDbPath = path.join(tmpDir, 'crm.db');
+  createMockCrmDb(crmDbPath);
+
+  const sentCalls = [];
+  const mockInboxByEmail = new Map();
+  let aiFollowupCalls = 0;
+
+  const { app, store, analysisStore, runDueFollowups } = createApp({
+    dataDir: path.join(tmpDir, 'data'),
+    attachmentsDir: path.join(tmpDir, 'attachments'),
+    defaultCrmDbPath: crmDbPath,
+    mailerImpl: {
+      verifySmtpConnection: async () => ({ ok: true }),
+      sendOutreachEmail: async ({ settings, to, cc, subject, text, inReplyTo, references, dryRun }) => {
+        if (dryRun) return { status: 'simulated', messageId: 'sim-track' };
+        const msgId = `<track-${sentCalls.length + 1}@zep-tech.net>`;
+        sentCalls.push({
+          from: settings.sender_email,
+          to,
+          cc: cc || [],
+          subject,
+          text,
+          inReplyTo: inReplyTo || '',
+          references: references || '',
+          messageId: msgId,
+        });
+        return { status: 'sent', messageId: msgId };
+      },
+    },
+    imapImpl: {
+      verifyImapConnection: async () => ({ ok: true, host: 'imap.exmail.qq.com', port: 993, user: 'us-sales@zep-tech.net' }),
+      fetchRecentInboxMessages: async (account) => mockInboxByEmail.get(account.email || account.smtp_user) || [],
+    },
+    analyzerImpl: {
+      generateFollowupWithAI: async ({ followup, roundNum }) => {
+        aiFollowupCalls += 1;
+        return {
+          body: `Hi there (AI Round ${roundNum}), just checking if you had a chance to review my note about "${followup.original_subject}".`,
+          modelUsed: 'mock-followup-llm',
+        };
+      },
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kanranhu@zep-tech.net', password: '62790100' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+
+    // Create designated sender with SMTP (IMAP host auto-derived as imap.exmail.qq.com)
+    const sndRes = await fetch(`${baseUrl}/api/senders`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'US 跟踪主邮箱',
+        email: 'us-sales@zep-tech.net',
+        smtp_host: 'smtp.exmail.qq.com',
+        smtp_user: 'us-sales@zep-tech.net',
+        smtp_pass: 'secret123',
+        is_default: true,
+      }),
+    });
+    assert.equal(sndRes.status, 201);
+    const sndJson = await sndRes.json();
+    assert.equal(sndJson.sender.effective_imap_host, 'imap.exmail.qq.com');
+
+    // Verify IMAP test endpoint
+    const imapTestRes = await fetch(`${baseUrl}/api/senders/${sndJson.sender.id}/test-imap`, {
+      method: 'POST',
+      headers,
+    });
+    assert.equal(imapTestRes.status, 200);
+
+    // Configure notification email for human replies + 4-day OOO deferral
+    await fetch(`${baseUrl}/api/followups/steps`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        reply_notify_emails: 'sales-alert@zep-tech.net',
+        ooo_defer_days: 4,
+        followup_use_ai: true,
+      }),
+    });
+
+    // Send initial outreach emails to 3 distinct CRM customers (US Buyer, EU Buyer, IPS Buyer)
+    const custRes = await (await fetch(`${baseUrl}/api/customers`, { headers })).json();
+    const targets = custRes.items.filter((c) => ['us@americanpiping.com', 'eu@europress.de', 'ips@globalips.com'].includes(c.email));
+    assert.equal(targets.length, 3);
+
+    await fetch(`${baseUrl}/api/send/batch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: targets.map((c) => c.id),
+        templateId: 'auto',
+        senderId: sndJson.sender.id,
+        skipAlreadySent: true,
+        delayMs: 0,
+        sync: true,
+      }),
+    });
+    assert.equal(sentCalls.length, 3);
+
+    const fuData = await (await fetch(`${baseUrl}/api/followups`, { headers })).json();
+    const usFu = fuData.followups.find((f) => f.customer_email === 'us@americanpiping.com');
+    const euFu = fuData.followups.find((f) => f.customer_email === 'eu@europress.de');
+    const ipsFu = fuData.followups.find((f) => f.customer_email === 'ips@globalips.com');
+    assert.ok(usFu.root_message_id);
+    assert.ok(usFu.last_contact_at);
+    assert.equal(usFu.current_round, 0);
+
+    // Feed 3 inbound emails to mock IMAP inbox:
+    // 1) US Buyer -> Out of Office (should become 'deferred' / 顺延)
+    // 2) EU Buyer -> Undeliverable DSN Bounce (should become 'bounced' / 退信)
+    // 3) IPS Buyer -> Real Human Reply with In-Reply-To matching root_message_id (should become 'replied' + email notify sales-alert@zep-tech.net)
+    mockInboxByEmail.set('us-sales@zep-tech.net', [
+      {
+        accountEmail: 'us-sales@zep-tech.net',
+        uid: 101,
+        messageId: '<ooo-101@americanpiping.com>',
+        inReplyTo: usFu.root_message_id,
+        references: usFu.root_message_id,
+        fromEmail: 'us@americanpiping.com',
+        subject: `Automatic reply: Out of Office - Re: ${usFu.original_subject}`,
+        bodyText: 'Thank you for your email. I am currently out of office on annual leave until next Monday.',
+        receivedAt: '2026-11-29 10:00:00',
+      },
+      {
+        accountEmail: 'us-sales@zep-tech.net',
+        uid: 102,
+        messageId: '<dsn-102@mailer.europress.de>',
+        inReplyTo: '',
+        references: '',
+        fromEmail: 'mailer-daemon@europress.de',
+        subject: `Undeliverable: ${euFu.original_subject}`,
+        bodyText: `550 5.1.1 The email account eu@europress.de does not exist.\nOriginal-Message-ID: ${euFu.root_message_id}`,
+        receivedAt: '2026-11-29 10:05:00',
+      },
+      {
+        accountEmail: 'us-sales@zep-tech.net',
+        uid: 103,
+        messageId: '<human-103@globalips.com>',
+        inReplyTo: ipsFu.root_message_id,
+        references: ipsFu.root_message_id,
+        fromEmail: 'ips@globalips.com',
+        subject: `Re: ${ipsFu.original_subject}`,
+        bodyText: 'Hi! Please send us your catalog and CIF price list for 2 inch IPS Valve 316L.',
+        receivedAt: '2026-11-29 10:10:00',
+      },
+    ]);
+
+    const scanRes = await fetch(`${baseUrl}/api/followups/scan-replies`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dryRunNotify: false }),
+    });
+    assert.equal(scanRes.status, 200);
+    const scanData = await scanRes.json();
+    assert.equal(scanData.processedReplies, 3);
+    assert.equal(scanData.oooDeferred, 1);
+    assert.equal(scanData.bounced, 1);
+    assert.equal(scanData.humanReplies, 1);
+
+    const usAfterScan = scanData.followups.find((f) => f.id === usFu.id);
+    const euAfterScan = scanData.followups.find((f) => f.id === euFu.id);
+    const ipsAfterScan = scanData.followups.find((f) => f.id === ipsFu.id);
+    assert.equal(usAfterScan.status, 'deferred');
+    assert.ok(usAfterScan.defer_until);
+    assert.equal(euAfterScan.status, 'bounced');
+    assert.equal(ipsAfterScan.status, 'replied');
+
+    // Confirm sales notification email was sent for IPS Buyer human reply
+    const alertEmail = sentCalls.find((c) => c.to === 'sales-alert@zep-tech.net');
+    assert.ok(alertEmail, 'Sales alert email must be sent on human reply');
+    assert.match(alertEmail.subject, /Global IPS Corp|IPS Buyer|ips@globalips\.com/);
+
+    // Re-running scan must deduplicate already-processed inbound emails
+    const rescanData = await (
+      await fetch(`${baseUrl}/api/followups/scan-replies`, { method: 'POST', headers, body: JSON.stringify({}) })
+    ).json();
+    assert.equal(rescanData.processedReplies, 0);
+
+    // Force US Buyer's deferred followup due now and trigger AI follow-up stream
+    store.updateFollowup(usFu.id, { next_followup_at: '2020-01-01 00:00:00' });
+    const dueSummary = await runDueFollowups({ dryRun: false, useAi: true });
+    assert.equal(dueSummary.totalDue, 1);
+    assert.equal(dueSummary.sent, 1);
+    assert.equal(aiFollowupCalls, 1);
+
+    const fuSent = sentCalls[sentCalls.length - 1];
+    assert.equal(fuSent.to, 'us@americanpiping.com');
+    assert.equal(fuSent.inReplyTo, usFu.root_message_id);
+    assert.ok(fuSent.references.includes(usFu.root_message_id));
+    assert.match(fuSent.text, /AI Round 1/);
+
+    const usAfterFu = store.getFollowup(usFu.id);
+    assert.equal(usAfterFu.current_round, 1);
+    assert.equal(usAfterFu.status, 'active');
+  } finally {
+    server.close();
+    store.close();
+    analysisStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

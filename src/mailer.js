@@ -155,10 +155,14 @@ export async function sendOutreachEmail({
   }
 
   if (inReplyTo && String(inReplyTo).trim()) {
-    mailOptions.inReplyTo = String(inReplyTo).trim();
+    const cleanReplyId = String(inReplyTo).trim();
+    mailOptions.inReplyTo = cleanReplyId;
+    mailOptions.headers = { ...(mailOptions.headers || {}), 'In-Reply-To': cleanReplyId };
   }
   if (references && String(references).trim()) {
-    mailOptions.references = String(references).trim();
+    const cleanRefs = String(references).trim();
+    mailOptions.references = cleanRefs;
+    mailOptions.headers = { ...(mailOptions.headers || {}), References: cleanRefs };
   }
 
   const info = await transporter.sendMail(mailOptions);

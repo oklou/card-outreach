@@ -484,6 +484,32 @@
                   <span>使用 SSL/TLS 加密连接（端口 465 勾选，587 不勾选）</span>
                 </label>
 
+                <details style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+                  <summary class="small bold" style="cursor:pointer;">📥 IMAP 收信监控配置（可选，留空自动按 SMTP 推导并复用账密）</summary>
+                  <div class="form-stack" style="margin-top:10px;">
+                    <div class="form-grid-2">
+                      <label>IMAP 服务器（如 imap.exmail.qq.com）
+                        <input type="text" id="snd-imap-host" placeholder="留空自动由 SMTP 主机推导" />
+                      </label>
+                      <label>IMAP 端口
+                        <input type="number" id="snd-imap-port" value="993" />
+                      </label>
+                    </div>
+                    <div class="form-grid-2">
+                      <label>IMAP 登录账号（留空复用 SMTP 账号）
+                        <input type="text" id="snd-imap-user" placeholder="留空复用发件账号" />
+                      </label>
+                      <label>IMAP 密码/授权码（留空复用 SMTP 密码）
+                        <input type="password" id="snd-imap-pass" placeholder="编辑时留空保持原密码" />
+                      </label>
+                    </div>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="snd-imap-secure" checked />
+                      <span>IMAP 使用 SSL/TLS (993)</span>
+                    </label>
+                  </div>
+                </details>
+
                 <div class="form-grid-2">
                   <label>发件人显示名
                     <input type="text" id="snd-sender-name" placeholder="例如：Alex | ZEP US" />
@@ -531,6 +557,7 @@
                 <div class="btn-row">
                   <button type="submit" class="btn btn-primary">💾 保存发件邮箱</button>
                   <button type="button" class="btn btn-outline hidden" id="snd-test-btn">🔌 测试此邮箱连接</button>
+                  <button type="button" class="btn btn-outline hidden" id="snd-test-imap-btn">📥 测试 IMAP 收信</button>
                 </div>
 
                 <div class="inline-input hidden" id="snd-test-send-row">
@@ -576,52 +603,86 @@
         <section class="tab-panel" id="tab-followups">
           <div class="page-head">
             <div>
-              <h1>定时跟踪回复（原邮件线程跟进）</h1>
-              <p class="muted">在首次开发信发出后，按自定义间隔天数在原邮件基础上自动或手动发送 `Re:` 跟踪回复（保留原发件邮箱与引用记录）</p>
+              <h1>邮件回复追踪与自动线程跟进</h1>
+              <p class="muted">每 15 分钟通过 IMAP + AI 自动识别客户回复 / 休假顺延 / 系统退信；工作日定时通过大模型生成跟进话术并在原邮件线程继续回复</p>
+              <div class="muted small" id="fu-imap-last-summary" style="margin-top:4px;"></div>
             </div>
             <div class="head-actions">
+              <button class="btn btn-outline" id="scan-replies-btn">📥 立即扫描 IMAP 回复</button>
               <button class="btn btn-outline" id="run-due-sim-btn">🧪 模拟发送到期跟进</button>
               <button class="btn btn-primary" id="run-due-now-btn">🚀 立即发送全部到期跟进</button>
             </div>
           </div>
 
-          <div class="stats-grid">
-            <div class="stat-box"><div class="muted small">正在跟踪中</div><div class="stat-val" id="fu-stat-active">0</div></div>
+          <div class="stats-grid" style="grid-template-columns: repeat(6, 1fr);">
+            <div class="stat-box"><div class="muted small">待跟进</div><div class="stat-val" id="fu-stat-active">0</div></div>
+            <div class="stat-box"><div class="muted small">顺延（休假）</div><div class="stat-val" id="fu-stat-deferred" style="color:#d97706;">0</div></div>
             <div class="stat-box"><div class="muted small">已到期待发</div><div class="stat-val" id="fu-stat-due" style="color:#dc2626;">0</div></div>
-            <div class="stat-box"><div class="muted small">客户已回复</div><div class="stat-val" id="fu-stat-replied" style="color:#0f766e;">0</div></div>
-            <div class="stat-box"><div class="muted small">已完成全部轮次</div><div class="stat-val" id="fu-stat-completed">0</div></div>
+            <div class="stat-box"><div class="muted small">已回复</div><div class="stat-val" id="fu-stat-replied" style="color:#0f766e;">0</div></div>
+            <div class="stat-box"><div class="muted small">退信</div><div class="stat-val" id="fu-stat-bounced" style="color:#991b1b;">0</div></div>
+            <div class="stat-box"><div class="muted small">已结束</div><div class="stat-val" id="fu-stat-completed">0</div></div>
           </div>
 
           <div class="card admin-only" style="margin-bottom:16px;" id="followup-config-card">
             <div class="card-title-row">
-              <h3>⏱️ 定期跟踪轮次与天数设置</h3>
+              <h3>⏱️ 回复监控与自动跟进规则设置</h3>
               <div class="btn-row">
                 <button type="button" class="btn btn-sm btn-outline" id="add-fu-step-btn">+ 增加一轮跟进</button>
                 <button type="button" class="btn btn-sm btn-primary" id="save-fu-steps-btn">💾 保存跟进规则</button>
               </div>
             </div>
-            <div class="checkbox-row" style="margin-bottom:12px;">
+            <div class="checkbox-row" style="margin-bottom:10px;">
               <label class="checkbox-inline">
                 <input type="checkbox" id="fu-auto-enroll" checked />
-                <span>首次开发信发送成功后自动加入定时跟踪队列</span>
+                <span>首封开发信发出后自动加入跟进表</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-imap-enabled" checked />
+                <span>启用每 15 分钟 IMAP 监控 + AI 意图识别</span>
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="fu-auto-send" />
-                <span>启用后台自动定时发送（到期后自动按间隔天数发送 `Re:` 跟踪信）</span>
+                <span>启用工作时间自动原线程跟进</span>
               </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-work-hours-only" checked />
+                <span>仅工作时间自动发送 (周一~周五)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="fu-use-ai" checked />
+                <span>自动调用大模型生成 Follow-up 话术</span>
+              </label>
+            </div>
+            <div class="form-grid-2" style="margin-bottom:12px;">
+              <label>客户真人回复通知销售邮箱（多个用逗号分隔，留空默认通知原发件箱）
+                <input type="text" id="fu-notify-emails" placeholder="例如：sales@zep-tech.net, manager@zep-tech.net" />
+              </label>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+                <label>工作开始(时)
+                  <input type="number" id="fu-work-start" min="0" max="23" value="9" />
+                </label>
+                <label>工作结束(时)
+                  <input type="number" id="fu-work-end" min="1" max="24" value="18" />
+                </label>
+                <label>休假顺延(天)
+                  <input type="number" id="fu-ooo-days" min="1" max="60" value="5" />
+                </label>
+              </div>
             </div>
             <div id="followup-steps-list" class="form-stack"></div>
           </div>
 
           <div class="card filter-card">
             <div class="filter-grid" style="grid-template-columns: 2fr 1fr 1fr;">
-              <input type="search" id="fu-filter-q" placeholder="搜索客户姓名、公司、邮箱、原邮件主题..." />
+              <input type="search" id="fu-filter-q" placeholder="搜索客户姓名、公司、邮箱、Message-ID、原邮件主题..." />
               <select id="fu-filter-status">
                 <option value="">全部状态</option>
-                <option value="active">跟踪中 (active)</option>
+                <option value="active">待跟进 (active)</option>
+                <option value="deferred">已顺延-休假 (deferred)</option>
+                <option value="replied">已回复 (replied)</option>
+                <option value="bounced">退信 (bounced)</option>
+                <option value="completed">已结束 (completed)</option>
                 <option value="paused">已暂停 (paused)</option>
-                <option value="replied">客户已回复 (replied)</option>
-                <option value="completed">已完成 (completed)</option>
               </select>
               <label class="checkbox-inline">
                 <input type="checkbox" id="fu-filter-due" />
@@ -631,6 +692,14 @@
           </div>
 
           <div id="followups-list" class="analysis-list"></div>
+
+          <div class="card" style="margin-top:16px;" id="inbound-events-card">
+            <div class="card-title-row">
+              <h3>📬 IMAP 回复识别与通知记录</h3>
+              <span class="muted small">自动记录休假顺延 / 退信 / 真人回复判定及销售通知状态</span>
+            </div>
+            <div id="inbound-events-list" class="logs-list"></div>
+          </div>
         </section>
 
         <!-- TAB 6: SETTINGS -->
@@ -1164,7 +1233,11 @@
           <div class="attachment-checks" id="fu-cc-checks"></div>
           <input type="text" id="fu-cc-extra" placeholder="可选：追加抄送邮箱（多个用逗号分隔）" />
         </div>
-        <label>跟踪回复正文（含原邮件引用）
+        <label>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span>跟踪回复正文（含原邮件引用）</span>
+            <button type="button" class="btn btn-sm btn-outline" id="fu-prev-ai-btn">✨ AI 根据首封生成话术</button>
+          </div>
           <textarea id="fu-prev-body" rows="13"></textarea>
         </label>
       </div>

@@ -169,6 +169,56 @@ export function analyzeCustomerLocally(customer = {}) {
   };
 }
 
+export async function callLlmJson(prompt, aiSettings = {}, { temperature = 0.3 } = {}) {
+  const provider = String(aiSettings.ai_provider || 'none').toLowerCase();
+  const apiKey = String(aiSettings.ai_api_key || '').trim();
+  if (!apiKey || provider === 'none') {
+    throw new Error('尚未配置大模型 AI Provider 或 API Key');
+  }
+
+  let text = '';
+  let modelUsed = '';
+
+  if (provider === 'gemini') {
+    modelUsed = aiSettings.ai_model || 'gemini-2.5-flash';
+    const base = (aiSettings.ai_base_url || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+    const url = `${base}/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature },
+      }),
+    });
+    if (!res.ok) throw new Error(`Gemini API 请求失败 (${res.status}): ${await res.text()}`);
+    const data = await res.json();
+    text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  } else {
+    modelUsed = aiSettings.ai_model || 'gpt-4o-mini';
+    const base = (aiSettings.ai_base_url || 'https://api.openai.com/v1').replace(/\/$/, '');
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: modelUsed,
+        temperature,
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+    if (!res.ok) throw new Error(`大模型 API 请求失败 (${res.status}): ${await res.text()}`);
+    const data = await res.json();
+    text = data?.choices?.[0]?.message?.content || '';
+  }
+
+  const cleaned = text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+  return { parsed: JSON.parse(cleaned), modelUsed };
+}
+
 export async function analyzeCustomerWithLLM(customer = {}, aiSettings = {}, { allowFallback = true } = {}) {
   const provider = String(aiSettings.ai_provider || 'none').toLowerCase();
   const apiKey = String(aiSettings.ai_api_key || '').trim();
@@ -217,47 +267,7 @@ Return a single JSON object with these exact keys:
   "personalized_hook": "1-2 natural English sentences for the opening/body of an outreach email referencing the customer's company, role, region, or notes without fabricating facts"
 }`;
 
-  let text = '';
-  let modelUsed = '';
-
-  if (provider === 'gemini') {
-    modelUsed = aiSettings.ai_model || 'gemini-2.5-flash';
-    const base = (aiSettings.ai_base_url || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
-    const url = `${base}/v1beta/models/${encodeURIComponent(modelUsed)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.3 },
-      }),
-    });
-    if (!res.ok) throw new Error(`Gemini API 请求失败 (${res.status}): ${await res.text()}`);
-    const data = await res.json();
-    text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } else {
-    modelUsed = aiSettings.ai_model || 'gpt-4o-mini';
-    const base = (aiSettings.ai_base_url || 'https://api.openai.com/v1').replace(/\/$/, '');
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelUsed,
-        temperature: 0.3,
-        response_format: { type: 'json_object' },
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
-    if (!res.ok) throw new Error(`大模型 API 请求失败 (${res.status}): ${await res.text()}`);
-    const data = await res.json();
-    text = data?.choices?.[0]?.message?.content || '';
-  }
-
-  const cleaned = text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
-  const parsed = JSON.parse(cleaned);
+  const { parsed, modelUsed } = await callLlmJson(prompt, aiSettings, { temperature: 0.3 });
   const inferredList = Array.isArray(parsed.inferred_products)
     ? parsed.inferred_products.map((x) => String(x).trim()).filter(Boolean)
     : parseMultiValues(parsed.inferred_products || '');
@@ -279,4 +289,187 @@ Return a single JSON object with these exact keys:
     personalized_hook: String(parsed.personalized_hook || '').trim(),
     raw: parsed,
   };
+}
+
+export function classifyInboundReplyLocally({
+  fromEmail = '',
+  subject = '',
+  bodyText = '',
+  followup = null,
+  defaultOooDeferDays = 5,
+} = {}) {
+  const from = String(fromEmail || '').toLowerCase();
+  const subj = String(subject || '').toLowerCase();
+  const body = String(bodyText || '').toLowerCase();
+  const combined = `${from}\n${subj}\n${body}`;
+
+  const isBounce =
+    /(mailer-daemon|postmaster@|noreply-dmarc|mail delivery subsystem)/i.test(from) ||
+    /(undeliverable|delivery status notification|mail delivery failed|returned mail|delivery failure|message not delivered|address not found|user unknown|mailbox unavailable|550 5\.1\.1|550-|permanent error|退信|无法投递|投递失败)/i.test(
+      `${subj}\n${body.slice(0, 1200)}`
+    );
+
+  if (isBounce) {
+    return {
+      intent: 'bounce',
+      confidence: 0.96,
+      reason: '规则识别为系统退信 / Undeliverable',
+      summary: String(subject || bodyText || 'Undeliverable').slice(0, 200),
+      bounceReason: String(subject || '系统退信 Undeliverable').trim(),
+      deferDays: 0,
+      engine: 'local_rule',
+    };
+  }
+
+  const isOoo =
+    /(out of office|automatic reply|auto-reply|autoreply|out-of-office|on vacation|on annual leave|away from the office|limited access to email|maternity leave|休假|外出|自动回复)/i.test(
+      `${subj}\n${body.slice(0, 1200)}`
+    );
+
+  if (isOoo) {
+    return {
+      intent: 'out_of_office',
+      confidence: 0.92,
+      reason: '规则识别为休假自动回复 (Out of Office)',
+      summary: String(subject || bodyText || 'Out of Office 自动回复').slice(0, 200),
+      bounceReason: '',
+      deferDays: Math.max(1, Number(defaultOooDeferDays) || 5),
+      engine: 'local_rule',
+    };
+  }
+
+  if (followup) {
+    return {
+      intent: 'human_reply',
+      confidence: 0.85,
+      reason: '客户来信/回邮线程匹配，规则判定为真人回复',
+      summary: String(bodyText || subject || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+      bounceReason: '',
+      deferDays: 0,
+      engine: 'local_rule',
+    };
+  }
+
+  return {
+    intent: 'unrelated',
+    confidence: 0.7,
+    reason: '未匹配到待跟进客户，视为无关来信',
+    summary: '',
+    bounceReason: '',
+    deferDays: 0,
+    engine: 'local_rule',
+  };
+}
+
+export async function classifyInboundReplyWithAI(
+  { fromEmail = '', subject = '', bodyText = '', followup = null, aiSettings = {}, defaultOooDeferDays = 5 } = {},
+  { allowFallback = true } = {}
+) {
+  const provider = String(aiSettings.ai_provider || 'none').toLowerCase();
+  const apiKey = String(aiSettings.ai_api_key || '').trim();
+
+  if (!apiKey || provider === 'none') {
+    return classifyInboundReplyLocally({ fromEmail, subject, bodyText, followup, defaultOooDeferDays });
+  }
+
+  const prompt = `You are an email triage classifier for a B2B sales outreach system.
+Classify the incoming email into EXACTLY ONE of:
+- "out_of_office": vacation auto-reply / Out of Office / away message
+- "bounce": Undeliverable / Mail Delivery Subsystem / DSN bounce failure
+- "human_reply": a real person replying (interested, asking a question, declining, forwarding, etc.)
+- "unrelated": spam, newsletter, or not related to the tracked outreach thread
+
+Tracked Customer Context:
+- Customer Name: ${followup?.customer_name || ''}
+- Company: ${followup?.customer_company || ''}
+- Tracked Email: ${followup?.customer_email || ''}
+- Original Outreach Subject: ${followup?.original_subject || ''}
+
+Incoming Email:
+- From: ${fromEmail}
+- Subject: ${subject}
+- Body (excerpt): ${String(bodyText || '').slice(0, 1800)}
+
+Return STRICT JSON only:
+{
+  "intent": "human_reply" | "out_of_office" | "bounce" | "unrelated",
+  "confidence": 0.0 to 1.0,
+  "reason": "1 concise Chinese sentence explaining why",
+  "summary": "1 concise Chinese summary of what the reply says",
+  "defer_days": integer days to postpone follow-up if out_of_office (default ${defaultOooDeferDays}),
+  "bounce_reason": "short bounce reason if intent is bounce, else empty string"
+}`;
+
+  try {
+    const { parsed, modelUsed } = await callLlmJson(prompt, aiSettings, { temperature: 0.1 });
+    const valid = ['human_reply', 'out_of_office', 'bounce', 'unrelated'];
+    const intent = valid.includes(parsed.intent) ? parsed.intent : 'unrelated';
+    return {
+      intent,
+      confidence: Number(parsed.confidence || 0.85),
+      reason: String(parsed.reason || `LLM (${modelUsed}) 分类判定`).trim(),
+      summary: String(parsed.summary || subject || '').trim(),
+      deferDays: Math.max(1, Number(parsed.defer_days) || defaultOooDeferDays),
+      bounceReason: String(parsed.bounce_reason || '').trim(),
+      engine: `llm:${modelUsed}`,
+    };
+  } catch (err) {
+    if (!allowFallback) throw err;
+    return classifyInboundReplyLocally({ fromEmail, subject, bodyText, followup, defaultOooDeferDays });
+  }
+}
+
+export async function generateFollowupWithAI({
+  customer = {},
+  followup = {},
+  roundNum = 1,
+  step = {},
+  senderProfile = {},
+  aiSettings = {},
+  allowFallback = true,
+} = {}) {
+  const provider = String(aiSettings.ai_provider || 'none').toLowerCase();
+  const apiKey = String(aiSettings.ai_api_key || '').trim();
+  const senderName = String(senderProfile.sender_name || followup.sender_name || 'Sales Team').trim();
+  const senderCompany = String(senderProfile.sender_company || 'ZEP Tech').trim();
+
+  if (!apiKey || provider === 'none') {
+    if (!allowFallback) throw new Error('尚未配置大模型 AI Provider 或 API Key');
+    return null;
+  }
+
+  const prompt = `You are an experienced B2B foreign trade sales representative writing Follow-up #${roundNum} in an existing email thread.
+Write a short, polite, natural English follow-up message based strictly on the original email below.
+Rules:
+- Keep it concise (50 to 95 words).
+- Naturally reference the original outreach offer/products without repeating the full email verbatim.
+- Sound human and helpful (never pushy, never invent prices, certifications, or fake prior calls).
+- End with a soft call-to-action and clean sign-off (${senderName}, ${senderCompany}).
+- Do NOT include quoted previous email lines (the system appends thread headers/quote separately if configured).
+
+Customer Info:
+- Name: ${customer.name || followup.customer_name || ''}
+- Company: ${customer.company || followup.customer_company || ''}
+- Needed Products: ${customer.needed_product || customer.inferred_products || ''}
+- Market Region: ${customer.market_region || ''}
+
+Follow-up Round: ${roundNum} (${step.name || ''})
+Original Email Subject: ${followup.original_subject || ''}
+Original Email Body:
+${String(followup.original_body || '').slice(0, 2200)}
+
+Return STRICT JSON only:
+{
+  "body": "natural plain-text follow-up email body"
+}`;
+
+  try {
+    const { parsed, modelUsed } = await callLlmJson(prompt, aiSettings, { temperature: 0.45 });
+    const body = String(parsed.body || '').trim();
+    if (!body) return null;
+    return { body, modelUsed };
+  } catch (err) {
+    if (!allowFallback) throw err;
+    return null;
+  }
 }

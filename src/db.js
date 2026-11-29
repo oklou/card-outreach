@@ -333,6 +333,11 @@ export function initOutreachDatabase(dbPath) {
       smtp_secure INTEGER DEFAULT 1,
       smtp_user TEXT NOT NULL,
       smtp_pass TEXT NOT NULL,
+      imap_host TEXT DEFAULT '',
+      imap_port INTEGER DEFAULT 993,
+      imap_secure INTEGER DEFAULT 1,
+      imap_user TEXT DEFAULT '',
+      imap_pass TEXT DEFAULT '',
       bound_categories TEXT DEFAULT '',
       is_default INTEGER DEFAULT 0,
       is_active INTEGER DEFAULT 1,
@@ -400,6 +405,7 @@ export function initOutreachDatabase(dbPath) {
       original_subject TEXT DEFAULT '',
       original_body TEXT DEFAULT '',
       original_sent_at TEXT DEFAULT '',
+      last_contact_at TEXT DEFAULT '',
       sender_account_id INTEGER,
       sender_email TEXT DEFAULT '',
       sender_name TEXT DEFAULT '',
@@ -408,10 +414,37 @@ export function initOutreachDatabase(dbPath) {
       max_rounds INTEGER DEFAULT 3,
       custom_interval_days INTEGER,
       next_followup_at TEXT DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'replied', 'completed', 'canceled')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'deferred', 'paused', 'replied', 'bounced', 'completed', 'canceled')),
+      reply_intent TEXT DEFAULT '',
+      reply_subject TEXT DEFAULT '',
+      reply_snippet TEXT DEFAULT '',
+      reply_message_id TEXT DEFAULT '',
+      replied_at TEXT DEFAULT '',
+      defer_until TEXT DEFAULT '',
+      bounce_reason TEXT DEFAULT '',
       last_error TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS inbound_reply_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      followup_id INTEGER,
+      customer_id INTEGER,
+      account_email TEXT DEFAULT '',
+      imap_uid INTEGER DEFAULT 0,
+      message_id TEXT DEFAULT '',
+      in_reply_to TEXT DEFAULT '',
+      from_email TEXT DEFAULT '',
+      subject TEXT DEFAULT '',
+      body_snippet TEXT DEFAULT '',
+      received_at TEXT DEFAULT '',
+      intent TEXT DEFAULT 'unrelated',
+      confidence REAL DEFAULT 0,
+      ai_reason TEXT DEFAULT '',
+      action_taken TEXT DEFAULT '',
+      notified_emails TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
     CREATE INDEX IF NOT EXISTS idx_logs_customer ON send_logs(customer_id);
@@ -421,9 +454,93 @@ export function initOutreachDatabase(dbPath) {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_followups_status ON followups(status, next_followup_at);
     CREATE INDEX IF NOT EXISTS idx_followups_customer ON followups(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_inbound_msgid ON inbound_reply_events(account_email, message_id);
   `);
 
   // Safe schema migrations for existing outreach.db
+  const senderCols = db.prepare('PRAGMA table_info(sender_accounts)').all().map((c) => c.name);
+  if (!senderCols.includes('imap_host')) db.exec("ALTER TABLE sender_accounts ADD COLUMN imap_host TEXT DEFAULT ''");
+  if (!senderCols.includes('imap_port')) db.exec('ALTER TABLE sender_accounts ADD COLUMN imap_port INTEGER DEFAULT 993');
+  if (!senderCols.includes('imap_secure')) db.exec('ALTER TABLE sender_accounts ADD COLUMN imap_secure INTEGER DEFAULT 1');
+  if (!senderCols.includes('imap_user')) db.exec("ALTER TABLE sender_accounts ADD COLUMN imap_user TEXT DEFAULT ''");
+  if (!senderCols.includes('imap_pass')) db.exec("ALTER TABLE sender_accounts ADD COLUMN imap_pass TEXT DEFAULT ''");
+
+  // Rebuild followups table cleanly if older CHECK constraint lacks 'deferred' / 'bounced'
+  const fuTbl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='followups'").get();
+  if (fuTbl?.sql && (!fuTbl.sql.includes("'bounced'") || !fuTbl.sql.includes("'deferred'"))) {
+    const oldCols = db.prepare('PRAGMA table_info(followups)').all().map((c) => c.name);
+    const hasCol = (name, fallback = "''") => (oldCols.includes(name) ? name : `${fallback} AS ${name}`);
+    db.exec(`
+      CREATE TABLE followups_migrated (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL,
+        customer_name TEXT DEFAULT '',
+        customer_company TEXT DEFAULT '',
+        customer_email TEXT NOT NULL,
+        root_log_id INTEGER,
+        last_log_id INTEGER,
+        root_message_id TEXT DEFAULT '',
+        last_message_id TEXT DEFAULT '',
+        references_header TEXT DEFAULT '',
+        original_subject TEXT DEFAULT '',
+        original_body TEXT DEFAULT '',
+        original_sent_at TEXT DEFAULT '',
+        last_contact_at TEXT DEFAULT '',
+        sender_account_id INTEGER,
+        sender_email TEXT DEFAULT '',
+        sender_name TEXT DEFAULT '',
+        template_id INTEGER,
+        current_round INTEGER DEFAULT 0,
+        max_rounds INTEGER DEFAULT 3,
+        custom_interval_days INTEGER,
+        next_followup_at TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'deferred', 'paused', 'replied', 'bounced', 'completed', 'canceled')),
+        reply_intent TEXT DEFAULT '',
+        reply_subject TEXT DEFAULT '',
+        reply_snippet TEXT DEFAULT '',
+        reply_message_id TEXT DEFAULT '',
+        replied_at TEXT DEFAULT '',
+        defer_until TEXT DEFAULT '',
+        bounce_reason TEXT DEFAULT '',
+        last_error TEXT DEFAULT '',
+        created_at TEXT DEFAULT (datetime('now', 'localtime')),
+        updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+      );
+      INSERT INTO followups_migrated (
+        id, customer_id, customer_name, customer_company, customer_email,
+        root_log_id, last_log_id, root_message_id, last_message_id, references_header,
+        original_subject, original_body, original_sent_at, last_contact_at,
+        sender_account_id, sender_email, sender_name, template_id,
+        current_round, max_rounds, custom_interval_days, next_followup_at, status,
+        last_error, created_at, updated_at
+      )
+      SELECT
+        id, customer_id, customer_name, customer_company, customer_email,
+        root_log_id, last_log_id, root_message_id, last_message_id, references_header,
+        original_subject, original_body, original_sent_at,
+        ${hasCol('last_contact_at', 'COALESCE(NULLIF(original_sent_at, \'\'), updated_at)')},
+        sender_account_id, sender_email, sender_name, template_id,
+        current_round, max_rounds, custom_interval_days, next_followup_at, status,
+        last_error, created_at, updated_at
+      FROM followups;
+      DROP TABLE followups;
+      ALTER TABLE followups_migrated RENAME TO followups;
+      CREATE INDEX IF NOT EXISTS idx_followups_status ON followups(status, next_followup_at);
+      CREATE INDEX IF NOT EXISTS idx_followups_customer ON followups(customer_id);
+    `);
+  }
+  const fuCols = db.prepare('PRAGMA table_info(followups)').all().map((c) => c.name);
+  if (!fuCols.includes('last_contact_at')) db.exec("ALTER TABLE followups ADD COLUMN last_contact_at TEXT DEFAULT ''");
+  if (!fuCols.includes('reply_intent')) db.exec("ALTER TABLE followups ADD COLUMN reply_intent TEXT DEFAULT ''");
+  if (!fuCols.includes('reply_subject')) db.exec("ALTER TABLE followups ADD COLUMN reply_subject TEXT DEFAULT ''");
+  if (!fuCols.includes('reply_snippet')) db.exec("ALTER TABLE followups ADD COLUMN reply_snippet TEXT DEFAULT ''");
+  if (!fuCols.includes('reply_message_id')) db.exec("ALTER TABLE followups ADD COLUMN reply_message_id TEXT DEFAULT ''");
+  if (!fuCols.includes('replied_at')) db.exec("ALTER TABLE followups ADD COLUMN replied_at TEXT DEFAULT ''");
+  if (!fuCols.includes('defer_until')) db.exec("ALTER TABLE followups ADD COLUMN defer_until TEXT DEFAULT ''");
+  if (!fuCols.includes('bounce_reason')) db.exec("ALTER TABLE followups ADD COLUMN bounce_reason TEXT DEFAULT ''");
+  db.exec(
+    "UPDATE followups SET last_contact_at = COALESCE(NULLIF(original_sent_at, ''), updated_at, created_at) WHERE TRIM(COALESCE(last_contact_at, '')) = ''"
+  );
   const tplCols = db.prepare('PRAGMA table_info(templates)').all().map((c) => c.name);
   if (!tplCols.includes('default_sender_id')) {
     db.exec('ALTER TABLE templates ADD COLUMN default_sender_id INTEGER');
@@ -778,8 +895,9 @@ export class OutreachStore {
           INSERT INTO sender_accounts (
             name, email, sender_name, sender_company, reply_to, signature,
             smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass,
+            imap_host, imap_port, imap_secure, imap_user, imap_pass,
             bound_categories, is_default, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           name,
@@ -793,6 +911,11 @@ export class OutreachStore {
           data.smtp_secure === false || data.smtp_secure === 'false' || data.smtp_secure === 0 ? 0 : 1,
           smtpUser,
           smtpPass,
+          String(data.imap_host || '').trim(),
+          Number(data.imap_port) || 993,
+          data.imap_secure === false || data.imap_secure === 'false' || data.imap_secure === 0 ? 0 : 1,
+          String(data.imap_user || '').trim(),
+          String(data.imap_pass || '').trim(),
           String(data.bound_categories || '').trim(),
           isDefault,
           data.is_active === false || data.is_active === 0 ? 0 : 1
@@ -818,6 +941,11 @@ export class OutreachStore {
       'smtp_secure',
       'smtp_user',
       'smtp_pass',
+      'imap_host',
+      'imap_port',
+      'imap_secure',
+      'imap_user',
+      'imap_pass',
       'bound_categories',
       'is_default',
       'is_active',
@@ -828,9 +956,9 @@ export class OutreachStore {
     for (const f of fields) {
       if (!Object.prototype.hasOwnProperty.call(data, f)) continue;
       let val = data[f];
-      if (f === 'smtp_pass' && (!val || String(val).includes('••••'))) continue;
-      if (f === 'smtp_port') val = Number(val) || existing.smtp_port;
-      else if (f === 'smtp_secure' || f === 'is_default' || f === 'is_active') {
+      if ((f === 'smtp_pass' || f === 'imap_pass') && (!val || String(val).includes('••••'))) continue;
+      if (f === 'smtp_port' || f === 'imap_port') val = Number(val) || existing[f];
+      else if (f === 'smtp_secure' || f === 'imap_secure' || f === 'is_default' || f === 'is_active') {
         val = val === true || val === 'true' || val === 1 || val === '1' ? 1 : 0;
       } else if (f !== 'signature') {
         val = String(val ?? '').trim();
@@ -1233,22 +1361,25 @@ export class OutreachStore {
     if (!activeSteps.length) return null;
 
     const existing = this.db
-      .prepare("SELECT * FROM followups WHERE customer_id = ? AND status IN ('active', 'paused') ORDER BY id DESC LIMIT 1")
+      .prepare("SELECT * FROM followups WHERE customer_id = ? AND status IN ('active', 'deferred', 'paused') ORDER BY id DESC LIMIT 1")
       .get(Number(log.customer_id));
 
     const firstStep = activeSteps[0];
     const delayDays = intervalDays ? Math.max(1, Number(intervalDays)) : Math.max(1, Number(firstStep.delay_days) || 3);
-    const nextAt = this.computeNextTime(log.created_at, delayDays);
+    const baseTime = log.created_at || new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const nextAt = this.computeNextTime(baseTime, delayDays);
 
     if (existing) {
       this.db
         .prepare(`
           UPDATE followups SET
             root_log_id = ?, last_log_id = ?, root_message_id = ?, last_message_id = ?, references_header = ?,
-            original_subject = ?, original_body = ?, original_sent_at = ?,
+            original_subject = ?, original_body = ?, original_sent_at = ?, last_contact_at = ?,
             sender_account_id = ?, sender_email = ?, sender_name = ?, template_id = ?,
             current_round = 0, max_rounds = ?, custom_interval_days = ?, next_followup_at = ?,
-            status = 'active', last_error = '', updated_at = datetime('now', 'localtime')
+            status = 'active', reply_intent = '', reply_subject = '', reply_snippet = '', reply_message_id = '',
+            replied_at = '', defer_until = '', bounce_reason = '',
+            last_error = '', updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `)
         .run(
@@ -1259,7 +1390,8 @@ export class OutreachStore {
           log.message_id || '',
           log.subject || '',
           log.body || '',
-          log.created_at || '',
+          baseTime,
+          baseTime,
           log.sender_account_id || null,
           log.sender_email || '',
           log.sender_account_name || '',
@@ -1277,10 +1409,10 @@ export class OutreachStore {
         INSERT INTO followups (
           customer_id, customer_name, customer_company, customer_email,
           root_log_id, last_log_id, root_message_id, last_message_id, references_header,
-          original_subject, original_body, original_sent_at,
+          original_subject, original_body, original_sent_at, last_contact_at,
           sender_account_id, sender_email, sender_name, template_id,
           current_round, max_rounds, custom_interval_days, next_followup_at, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active')
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active')
       `)
       .run(
         Number(log.customer_id),
@@ -1294,7 +1426,8 @@ export class OutreachStore {
         String(log.message_id || ''),
         String(log.subject || ''),
         String(log.body || ''),
-        String(log.created_at || ''),
+        baseTime,
+        baseTime,
         log.sender_account_id || null,
         String(log.sender_email || ''),
         String(log.sender_account_name || ''),
@@ -1309,7 +1442,7 @@ export class OutreachStore {
   getFollowup(id) {
     return this.db
       .prepare(
-        `SELECT f.*, (f.status = 'active' AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
+        `SELECT f.*, (f.status IN ('active', 'deferred') AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
          FROM followups f WHERE f.id = ?`
       )
       .get(Number(id));
@@ -1323,7 +1456,7 @@ export class OutreachStore {
       params.push(String(status).trim());
     }
     if (dueOnly) {
-      where.push("status = 'active' AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')");
+      where.push("status IN ('active', 'deferred') AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')");
     }
     if (q && String(q).trim()) {
       const like = `%${String(q).trim()}%`;
@@ -1333,9 +1466,9 @@ export class OutreachStore {
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     return this.db
       .prepare(
-        `SELECT f.*, (f.status = 'active' AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
+        `SELECT f.*, (f.status IN ('active', 'deferred') AND f.next_followup_at != '' AND f.next_followup_at <= datetime('now', 'localtime')) AS is_due
          FROM followups f ${whereSql}
-         ORDER BY is_due DESC, CASE status WHEN 'active' THEN 1 WHEN 'paused' THEN 2 WHEN 'replied' THEN 3 ELSE 4 END, next_followup_at ASC, id DESC`
+         ORDER BY is_due DESC, CASE status WHEN 'active' THEN 1 WHEN 'deferred' THEN 2 WHEN 'paused' THEN 3 WHEN 'replied' THEN 4 WHEN 'bounced' THEN 5 ELSE 6 END, next_followup_at ASC, id DESC`
       )
       .all(...params);
   }
@@ -1361,6 +1494,7 @@ export class OutreachStore {
       values.push(days);
       if (days && !Object.prototype.hasOwnProperty.call(data, 'next_followup_at')) {
         const baseTime =
+          existing.last_contact_at ||
           this.db.prepare('SELECT created_at FROM send_logs WHERE id = ?').get(existing.last_log_id)?.created_at ||
           existing.original_sent_at;
         updates.push('next_followup_at = ?');
@@ -1388,10 +1522,14 @@ export class OutreachStore {
     if (!f) return null;
     const activeSteps = this.listFollowupSteps({ activeOnly: true });
     const nextRound = Number(f.current_round || 0) + 1;
+    const contactAt = sentLog.created_at || new Date().toISOString().slice(0, 19).replace('T', ' ');
 
     const refParts = String(f.references_header || '')
       .split(/\s+/)
       .filter(Boolean);
+    if (f.root_message_id && !refParts.includes(f.root_message_id)) {
+      refParts.unshift(f.root_message_id);
+    }
     if (sentLog.message_id && !refParts.includes(sentLog.message_id)) {
       refParts.push(sentLog.message_id);
     }
@@ -1404,7 +1542,7 @@ export class OutreachStore {
         .prepare(`
           UPDATE followups SET
             current_round = ?, last_log_id = ?, last_message_id = ?, references_header = ?,
-            status = 'completed', next_followup_at = '', last_error = '',
+            last_contact_at = ?, status = 'completed', next_followup_at = '', defer_until = '', last_error = '',
             updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `)
@@ -1413,18 +1551,19 @@ export class OutreachStore {
           sentLog.id,
           sentLog.message_id || f.last_message_id,
           refParts.join(' '),
+          contactAt,
           f.id
         );
     } else {
       const delayDays = f.custom_interval_days
         ? Math.max(1, Number(f.custom_interval_days))
-        : Math.max(1, Number(nextStep.delay_days) || 7);
-      const nextAt = this.computeNextTime(sentLog.created_at, delayDays);
+        : Math.max(1, Number(nextStep.delay_days) || 3);
+      const nextAt = this.computeNextTime(contactAt, delayDays);
       this.db
         .prepare(`
           UPDATE followups SET
             current_round = ?, last_log_id = ?, last_message_id = ?, references_header = ?,
-            next_followup_at = ?, last_error = '',
+            last_contact_at = ?, status = 'active', defer_until = '', next_followup_at = ?, last_error = '',
             updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `)
@@ -1433,11 +1572,189 @@ export class OutreachStore {
           sentLog.id,
           sentLog.message_id || f.last_message_id,
           refParts.join(' '),
+          contactAt,
           nextAt,
           f.id
         );
     }
     return this.getFollowup(f.id);
+  }
+
+  findFollowupForInbound({ inReplyTo = '', references = '', fromEmail = '', bodyText = '', subject = '' } = {}) {
+    const cleanMsgIds = [];
+    const collectIds = (raw) => {
+      const matches = String(raw || '').match(/<[^<>\s]+>|[^\s<>]+@[^\s<>]+/g) || [];
+      for (const m of matches) {
+        const bare = m.replace(/^<|>$/g, '').trim().toLowerCase();
+        if (bare) cleanMsgIds.push(bare, `<${bare}>`);
+      }
+    };
+    collectIds(inReplyTo);
+    collectIds(references);
+    // Also extract referenced Message-IDs embedded in bounce DSN bodies
+    const bodyRefMatches = String(bodyText || '').match(/(?:In-Reply-To|Message-ID|Original-Message-ID):\s*<?([^\s<>]+)>?/gi) || [];
+    for (const m of bodyRefMatches) {
+      collectIds(m.replace(/^[^:]+:\s*/, ''));
+    }
+
+    const candidates = this.db
+      .prepare(
+        `SELECT * FROM followups ORDER BY CASE status WHEN 'active' THEN 1 WHEN 'deferred' THEN 2 WHEN 'paused' THEN 3 WHEN 'completed' THEN 4 ELSE 5 END, id DESC`
+      )
+      .all();
+
+    if (cleanMsgIds.length) {
+      const idSet = new Set(cleanMsgIds);
+      for (const f of candidates) {
+        const rootBare = String(f.root_message_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
+        const lastBare = String(f.last_message_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
+        if ((rootBare && idSet.has(rootBare)) || (lastBare && idSet.has(lastBare))) {
+          return { followup: f, matchedBy: 'In-Reply-To / Message-ID' };
+        }
+      }
+      // Fallback check send_logs message_id
+      const sentLogs = this.db.prepare("SELECT customer_id, message_id FROM send_logs WHERE message_id != '' ORDER BY id DESC LIMIT 1000").all();
+      for (const log of sentLogs) {
+        const logBare = String(log.message_id || '').replace(/^<|>$/g, '').trim().toLowerCase();
+        if (logBare && idSet.has(logBare)) {
+          const hit = candidates.find((f) => f.customer_id === log.customer_id);
+          if (hit) return { followup: hit, matchedBy: 'send_logs Message-ID' };
+        }
+      }
+    }
+
+    const cleanFrom = String(fromEmail || '').trim().toLowerCase();
+    if (cleanFrom) {
+      const byEmail = candidates.find((f) => String(f.customer_email || '').trim().toLowerCase() === cleanFrom);
+      if (byEmail) {
+        return { followup: byEmail, matchedBy: '客户发件邮箱匹配' };
+      }
+    }
+
+    // For system bounce / DSN where From is mailer-daemon/postmaster, look up tracked customer email inside bounce body or subject
+    const hay = `${subject || ''}\n${bodyText || ''}`.toLowerCase();
+    if (hay) {
+      for (const f of candidates) {
+        const custEmail = String(f.customer_email || '').trim().toLowerCase();
+        if (custEmail && custEmail.includes('@') && hay.includes(custEmail)) {
+          return { followup: f, matchedBy: '退信内容收件人匹配' };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  applyInboundOutcome(
+    followupId,
+    { intent, subject = '', snippet = '', messageId = '', receivedAt = '', deferDays = 5, bounceReason = '' } = {}
+  ) {
+    const f = this.getFollowup(followupId);
+    if (!f) return null;
+    const contactAt = receivedAt || new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    if (intent === 'human_reply') {
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            status = 'replied', next_followup_at = '', defer_until = '',
+            reply_intent = 'human_reply', reply_subject = ?, reply_snippet = ?,
+            reply_message_id = ?, replied_at = ?, last_contact_at = ?, last_error = '',
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(String(subject || ''), String(snippet || ''), String(messageId || ''), contactAt, contactAt, f.id);
+    } else if (intent === 'out_of_office') {
+      const days = Math.max(1, Number(deferDays) || 5);
+      const deferUntil = this.computeNextTime(contactAt, days);
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            status = 'deferred', defer_until = ?, next_followup_at = ?,
+            reply_intent = 'out_of_office', reply_subject = ?, reply_snippet = ?,
+            reply_message_id = ?, last_contact_at = ?, last_error = '',
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(deferUntil, deferUntil, String(subject || ''), String(snippet || ''), String(messageId || ''), contactAt, f.id);
+    } else if (intent === 'bounce') {
+      this.db
+        .prepare(`
+          UPDATE followups SET
+            status = 'bounced', next_followup_at = '', defer_until = '',
+            reply_intent = 'bounce', reply_subject = ?, reply_snippet = ?,
+            reply_message_id = ?, bounce_reason = ?, last_contact_at = ?,
+            updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `)
+        .run(
+          String(subject || ''),
+          String(snippet || ''),
+          String(messageId || ''),
+          String(bounceReason || snippet || '邮件退信 (Undeliverable)'),
+          contactAt,
+          f.id
+        );
+    }
+    return this.getFollowup(f.id);
+  }
+
+  hasInboundEventProcessed({ accountEmail = '', messageId = '', imapUid = 0 } = {}) {
+    const cleanAcc = String(accountEmail || '').trim().toLowerCase();
+    const cleanMsg = String(messageId || '').trim();
+    if (cleanMsg) {
+      const hit = this.db
+        .prepare('SELECT id FROM inbound_reply_events WHERE LOWER(account_email) = ? AND message_id = ? LIMIT 1')
+        .get(cleanAcc, cleanMsg);
+      if (hit) return true;
+    }
+    if (imapUid > 0) {
+      const hit = this.db
+        .prepare('SELECT id FROM inbound_reply_events WHERE LOWER(account_email) = ? AND imap_uid = ? LIMIT 1')
+        .get(cleanAcc, Number(imapUid));
+      if (hit) return true;
+    }
+    return false;
+  }
+
+  recordInboundEvent(evt = {}) {
+    const info = this.db
+      .prepare(`
+        INSERT INTO inbound_reply_events (
+          followup_id, customer_id, account_email, imap_uid, message_id, in_reply_to,
+          from_email, subject, body_snippet, received_at, intent, confidence, ai_reason,
+          action_taken, notified_emails
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        evt.followup_id ? Number(evt.followup_id) : null,
+        evt.customer_id ? Number(evt.customer_id) : null,
+        String(evt.account_email || ''),
+        Number(evt.imap_uid || 0),
+        String(evt.message_id || ''),
+        String(evt.in_reply_to || ''),
+        String(evt.from_email || ''),
+        String(evt.subject || ''),
+        String(evt.body_snippet || '').slice(0, 600),
+        String(evt.received_at || ''),
+        String(evt.intent || 'unrelated'),
+        Number(evt.confidence || 0),
+        String(evt.ai_reason || ''),
+        String(evt.action_taken || ''),
+        String(evt.notified_emails || '')
+      );
+    return this.db.prepare('SELECT * FROM inbound_reply_events WHERE id = ?').get(info.lastInsertRowid);
+  }
+
+  listInboundEvents(limit = 60) {
+    return this.db
+      .prepare(
+        `SELECT e.*, f.customer_name, f.customer_company, f.customer_email
+         FROM inbound_reply_events e
+         LEFT JOIN followups f ON f.id = e.followup_id
+         ORDER BY e.id DESC LIMIT ?`
+      )
+      .all(Number(limit));
   }
 
   recordFollowupError(followupId, errorMessage) {
@@ -1448,15 +1765,17 @@ export class OutreachStore {
 
   getFollowupStats() {
     const active = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'active'").get().cnt;
+    const deferred = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'deferred'").get().cnt;
     const due = this.db
       .prepare(
-        "SELECT COUNT(*) AS cnt FROM followups WHERE status = 'active' AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')"
+        "SELECT COUNT(*) AS cnt FROM followups WHERE status IN ('active', 'deferred') AND next_followup_at != '' AND next_followup_at <= datetime('now', 'localtime')"
       )
       .get().cnt;
     const replied = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'replied'").get().cnt;
+    const bounced = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'bounced'").get().cnt;
     const completed = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'completed'").get().cnt;
     const paused = this.db.prepare("SELECT COUNT(*) AS cnt FROM followups WHERE status = 'paused'").get().cnt;
-    return { active, due, replied, completed, paused };
+    return { active, deferred, due, replied, bounced, completed, paused };
   }
 
   // --- CC Contacts (可选抄送对象列表 & 自动默认抄送) ---

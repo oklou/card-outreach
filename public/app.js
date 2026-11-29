@@ -1381,6 +1381,11 @@ function fillSenderForm(id) {
   $('snd-secure').checked = Boolean(s.smtp_secure);
   $('snd-user').value = s.smtp_user;
   $('snd-pass').value = s.smtp_pass || '';
+  if ($('snd-imap-host')) $('snd-imap-host').value = s.imap_host || '';
+  if ($('snd-imap-port')) $('snd-imap-port').value = String(s.imap_port || 993);
+  if ($('snd-imap-user')) $('snd-imap-user').value = s.imap_user || '';
+  if ($('snd-imap-pass')) $('snd-imap-pass').value = s.imap_pass || '';
+  if ($('snd-imap-secure')) $('snd-imap-secure').checked = s.imap_secure !== false;
   $('snd-sender-name').value = s.sender_name || '';
   $('snd-sender-company').value = s.sender_company || '';
   $('snd-bound-cats').value = s.bound_categories || '';
@@ -1392,6 +1397,7 @@ function fillSenderForm(id) {
 
   $('sender-del-btn').classList.remove('hidden');
   $('snd-test-btn').classList.remove('hidden');
+  $('snd-test-imap-btn')?.classList.remove('hidden');
   $('snd-test-send-row').classList.remove('hidden');
   $('snd-test-result').textContent = '';
 }
@@ -1408,6 +1414,11 @@ function startNewSender() {
   $('snd-secure').checked = true;
   $('snd-user').value = '';
   $('snd-pass').value = '';
+  if ($('snd-imap-host')) $('snd-imap-host').value = '';
+  if ($('snd-imap-port')) $('snd-imap-port').value = '993';
+  if ($('snd-imap-user')) $('snd-imap-user').value = '';
+  if ($('snd-imap-pass')) $('snd-imap-pass').value = '';
+  if ($('snd-imap-secure')) $('snd-imap-secure').checked = true;
   $('snd-sender-name').value = '';
   $('snd-sender-company').value = 'ZEP Tech';
   $('snd-bound-cats').value = '';
@@ -1418,6 +1429,7 @@ function startNewSender() {
   $('snd-default').checked = false;
   $('sender-del-btn').classList.add('hidden');
   $('snd-test-btn').classList.add('hidden');
+  $('snd-test-imap-btn')?.classList.add('hidden');
   $('snd-test-send-row').classList.add('hidden');
   $('snd-test-result').textContent = '';
 }
@@ -1499,18 +1511,34 @@ async function loadFollowups() {
     const data = await api(`/api/followups?${params.toString()}`);
     state.followups = data.followups || [];
     state.followupSteps = data.steps || [];
+    state.inboundEvents = data.inboundEvents || [];
     const st = data.stats || {};
     $('fu-stat-active').textContent = st.active || 0;
+    if ($('fu-stat-deferred')) $('fu-stat-deferred').textContent = st.deferred || 0;
     $('fu-stat-due').textContent = st.due || 0;
     $('fu-stat-replied').textContent = st.replied || 0;
+    if ($('fu-stat-bounced')) $('fu-stat-bounced').textContent = st.bounced || 0;
     $('fu-stat-completed').textContent = st.completed || 0;
     $('nav-followup-count').textContent = st.due > 0 ? `${st.due}到期` : st.active || 0;
 
     $('fu-auto-enroll').checked = data.config?.followup_auto_enroll !== false;
     $('fu-auto-send').checked = Boolean(data.config?.followup_auto_send);
+    if ($('fu-imap-enabled')) $('fu-imap-enabled').checked = data.config?.imap_monitor_enabled !== false;
+    if ($('fu-work-hours-only')) $('fu-work-hours-only').checked = data.config?.followup_work_hours_only !== false;
+    if ($('fu-use-ai')) $('fu-use-ai').checked = data.config?.followup_use_ai !== false;
+    if ($('fu-work-start')) $('fu-work-start').value = String(data.config?.followup_work_start_hour ?? 9);
+    if ($('fu-work-end')) $('fu-work-end').value = String(data.config?.followup_work_end_hour ?? 18);
+    if ($('fu-ooo-days')) $('fu-ooo-days').value = String(data.config?.ooo_defer_days ?? 5);
+    if ($('fu-notify-emails')) $('fu-notify-emails').value = data.config?.reply_notify_emails || '';
+    if ($('fu-imap-last-summary')) {
+      $('fu-imap-last-summary').textContent = data.config?.imap_last_scan_at
+        ? `上次 IMAP 扫描 (${data.config.imap_last_scan_at})：${data.config.imap_last_scan_summary || ''}`
+        : '后台将每 15 分钟自动扫描活跃发件箱收件列表（也可点击右侧「立即扫描 IMAP 回复」）';
+    }
 
     renderFollowupSteps();
     renderFollowupsList();
+    renderInboundEvents();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -1575,20 +1603,63 @@ async function saveFollowupSteps() {
         steps,
         followup_auto_enroll: $('fu-auto-enroll').checked,
         followup_auto_send: $('fu-auto-send').checked,
+        imap_monitor_enabled: $('fu-imap-enabled')?.checked,
+        followup_work_hours_only: $('fu-work-hours-only')?.checked,
+        followup_use_ai: $('fu-use-ai')?.checked,
+        followup_work_start_hour: Number($('fu-work-start')?.value || 9),
+        followup_work_end_hour: Number($('fu-work-end')?.value || 18),
+        ooo_defer_days: Number($('fu-ooo-days')?.value || 5),
+        reply_notify_emails: $('fu-notify-emails')?.value.trim() || '',
       },
     });
     await loadFollowups();
-    showToast('定时跟踪规则与天数设置已保存', 'success');
+    showToast('回复监控与定时跟踪规则已保存', 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
+}
+
+function renderInboundEvents() {
+  const box = $('inbound-events-list');
+  if (!box) return;
+  const evts = state.inboundEvents || [];
+  if (!evts.length) {
+    box.innerHTML = '<div class="muted small" style="padding:12px;">暂无 IMAP 扫描匹配到的客户来信记录。</div>';
+    return;
+  }
+  box.innerHTML = evts
+    .map((e) => {
+      const badge =
+        e.intent === 'human_reply'
+          ? '<span class="tag sent">✅ 真人回复</span>'
+          : e.intent === 'out_of_office'
+            ? '<span class="tag sim">🕒 休假顺延</span>'
+            : e.intent === 'bounce'
+              ? '<span class="tag fail">🚫 系统退信</span>'
+              : '<span class="tag">ℹ️ 无关来信</span>';
+      return `
+        <div class="log-row" style="cursor:default;">
+          <div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              ${badge}
+              <strong>${escapeHtml(e.customer_company || e.customer_name || e.from_email)}</strong>
+              <span class="muted small">(${escapeHtml(e.from_email)})</span>
+            </div>
+            <div class="small" style="margin-top:4px;">主题：${escapeHtml(e.subject || '(无主题)')}</div>
+            <div class="muted small">AI 判定：${escapeHtml(e.ai_reason || '')} · 处理：${escapeHtml(e.action_taken || '')}</div>
+          </div>
+          <div class="muted small">${escapeHtml(e.received_at || e.created_at)}</div>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 function renderFollowupsList() {
   const box = $('followups-list');
   if (!state.followups.length) {
     box.innerHTML =
-      '<div class="card muted" style="text-align:center;padding:34px;">暂无跟踪队列记录。当您给客户发送首次开发信后，系统会自动按设定的间隔天数加入此定时跟踪队列。</div>';
+      '<div class="card muted" style="text-align:center;padding:34px;">暂无客户跟进记录。首次开发信发出后，系统会自动记入跟进表并跟踪回复、退信与后续轮次。</div>';
     return;
   }
 
@@ -1597,47 +1668,68 @@ function renderFollowupsList() {
       const isDue = Boolean(f.is_due);
       const statusBadge =
         f.status === 'replied'
-          ? '<span class="tag sent">✅ 客户已回复</span>'
-          : f.status === 'completed'
-            ? '<span class="tag type">🏁 已完成全部轮次</span>'
-            : f.status === 'paused'
-              ? '<span class="tag sim">⏸️ 已暂停</span>'
-              : isDue
-                ? '<span class="tag fail">⏰ 已到期应发</span>'
-                : '<span class="tag product">⏳ 定时等待中</span>';
+          ? '<span class="tag sent">✅ 已回复</span>'
+          : f.status === 'bounced'
+            ? '<span class="tag fail">🚫 退信</span>'
+            : f.status === 'completed'
+              ? '<span class="tag type">🏁 已结束</span>'
+              : f.status === 'paused'
+                ? '<span class="tag sim">⏸️ 已暂停</span>'
+                : f.status === 'deferred'
+                  ? `<span class="tag sim">${isDue ? '⏰ 顺延已到期' : '🕒 顺延（休假）'}</span>`
+                  : isDue
+                    ? '<span class="tag fail">⏰ 待跟进（已到期）</span>'
+                    : '<span class="tag product">⏳ 待跟进</span>';
+
+      const canFollow = f.status === 'active' || f.status === 'deferred' || f.status === 'paused';
 
       return `
         <div class="analysis-card" data-id="${f.id}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div class="cust-name">
               <span>${escapeHtml(f.customer_name || f.customer_email)}</span>
+              ${f.customer_company ? `<span class="muted small">(${escapeHtml(f.customer_company)})</span>` : ''}
               ${statusBadge}
-              <span class="tag">进度：已发 ${f.current_round} / ${f.max_rounds} 轮</span>
+              <span class="tag">跟进轮次：${f.current_round} / ${f.max_rounds}</span>
               ${f.sender_email ? `<span class="tag sender">📮 ${escapeHtml(f.sender_email)}</span>` : ''}
             </div>
             <div class="btn-row">
               ${
-                f.status === 'active' || f.status === 'paused'
-                  ? `<button class="btn btn-sm btn-primary fu-preview-btn" data-id="${f.id}">✉️ 预览并立即跟进</button>
+                canFollow
+                  ? `<button class="btn btn-sm btn-primary fu-preview-btn" data-id="${f.id}">✉️ 预览并跟进</button>
                      <button class="btn btn-sm btn-outline fu-days-btn" data-id="${f.id}">📅 改间隔天数</button>
                      <button class="btn btn-sm btn-outline fu-replied-btn" data-id="${f.id}">✅ 标为已回复</button>
                      <button class="btn btn-sm btn-outline fu-toggle-btn" data-id="${f.id}" data-status="${f.status}">${
-                       f.status === 'active' ? '⏸️ 暂停' : '▶️ 恢复'
+                       f.status === 'paused' ? '▶️ 恢复' : '⏸️ 暂停'
                      }</button>`
                   : ''
               }
             </div>
           </div>
           <div class="small">
-            <strong>原邮件主题：</strong>${escapeHtml(f.original_subject)}
-            <span class="muted">（首次发送：${escapeHtml(f.original_sent_at)}）</span>
+            <strong>首封主题：</strong>${escapeHtml(f.original_subject)}
+            <span class="muted"> · 客户邮箱：${escapeHtml(f.customer_email)}</span>
           </div>
           <div class="small muted">
-            收件人：${escapeHtml(f.customer_email)} ·
-            ${f.next_followup_at ? `下次预定跟进：<strong>${escapeHtml(f.next_followup_at)}</strong>` : '无后续计划'}
+            首封发送：${escapeHtml(f.original_sent_at || '-')} ·
+            最后联系：<strong>${escapeHtml(f.last_contact_at || f.original_sent_at || '-')}</strong> ·
+            ${f.next_followup_at ? `下次预定跟进：<strong>${escapeHtml(f.next_followup_at)}</strong>` : '已停止后续跟进'}
             ${f.custom_interval_days ? `（自定义每 ${f.custom_interval_days} 天）` : ''}
-            ${f.last_error ? ` · <span style="color:#dc2626">上次错误：${escapeHtml(f.last_error)}</span>` : ''}
           </div>
+          ${
+            f.root_message_id
+              ? `<div class="muted small">首封 Message-ID：<code>${escapeHtml(f.root_message_id)}</code></div>`
+              : ''
+          }
+          ${
+            f.reply_snippet || f.bounce_reason
+              ? `<div class="small" style="background:#f8fafc;border:1px solid var(--border);padding:7px 10px;border-radius:8px;margin-top:4px;">
+                   <strong>${f.status === 'bounced' ? '🚫 退信原因：' : f.status === 'deferred' ? '🕒 休假自动回复摘要：' : '💬 客户回复摘要：'}</strong>
+                   ${escapeHtml(f.bounce_reason || f.reply_snippet)}
+                 </div>`
+              : ''
+          }
+          ${f.last_error ? `<div class="small" style="color:#dc2626">上次错误：${escapeHtml(f.last_error)}</div>` : ''}
         </div>
       `;
     })
@@ -1691,13 +1783,14 @@ function renderFollowupsList() {
   });
 }
 
-async function openFollowupPreview(id) {
+async function openFollowupPreview(id, useAi = false) {
   try {
-    const data = await api(`/api/followups/${id}/preview`);
+    const q = useAi ? '?useAi=true' : '';
+    const data = await api(`/api/followups/${id}/preview${q}`);
     $('fu-prev-id').value = String(id);
     $('fu-prev-title').textContent = `第 ${Number(data.followup.current_round || 0) + 1} 次跟踪回复 · ${data.followup.customer_name || data.followup.customer_email}`;
     $('fu-prev-sub').textContent = `原发件邮箱：${data.followup.sender_email || '默认邮箱'} · 收件人：${data.followup.customer_email}`;
-    $('fu-prev-banner').innerHTML = `<strong>线程关联：</strong>将携带 <code>In-Reply-To</code> / <code>References</code> 回复原邮件（${escapeHtml(data.inReplyTo || '本地模拟线程')}）`;
+    $('fu-prev-banner').innerHTML = `<strong>线程关联：</strong>将携带首封 <code>In-Reply-To</code> / <code>References</code> 回复原邮件（${escapeHtml(data.inReplyTo || '本地模拟线程')}）${data.aiGenerated ? ' · <span class="tag type">✨ 已用大模型生成跟进话术</span>' : ''}`;
     $('fu-prev-subject').value = data.subject;
     $('fu-prev-body').value = data.body;
     renderCcSelector('fu-cc-checks', 'fu-cc-extra');
@@ -2453,11 +2546,33 @@ function bindEvents() {
     renderFollowupSteps();
   });
   $('save-fu-steps-btn').addEventListener('click', saveFollowupSteps);
+  $('scan-replies-btn')?.addEventListener('click', async () => {
+    const btn = $('scan-replies-btn');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '📥 扫描收件箱中...';
+    try {
+      const res = await api('/api/followups/scan-replies', { method: 'POST', body: {} });
+      await Promise.all([loadFollowups(), loadMeta()]);
+      showToast(res.scanSummary || 'IMAP 回复扫描完成', res.errors?.length ? 'error' : 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
   $('run-due-now-btn').addEventListener('click', () => runDueFollowupsAction(false));
   $('run-due-sim-btn').addEventListener('click', () => runDueFollowupsAction(true));
 
   $('close-fu-prev-btn').addEventListener('click', () => $('followup-preview-modal').classList.add('hidden'));
   $('fu-prev-cancel-btn').addEventListener('click', () => $('followup-preview-modal').classList.add('hidden'));
+  $('fu-prev-ai-btn')?.addEventListener('click', async () => {
+    const id = $('fu-prev-id').value;
+    if (!id) return;
+    await openFollowupPreview(Number(id), true);
+    showToast('已尝试结合首封开发信生成跟进话术');
+  });
   $('fu-prev-sim-btn').addEventListener('click', () => sendFollowupFromModal(true));
   $('fu-prev-send-btn').addEventListener('click', () => sendFollowupFromModal(false));
 
@@ -2474,6 +2589,11 @@ function bindEvents() {
       smtp_secure: $('snd-secure').checked,
       smtp_user: $('snd-user').value.trim(),
       smtp_pass: $('snd-pass').value,
+      imap_host: $('snd-imap-host')?.value.trim() || '',
+      imap_port: Number($('snd-imap-port')?.value) || 993,
+      imap_secure: $('snd-imap-secure') ? $('snd-imap-secure').checked : true,
+      imap_user: $('snd-imap-user')?.value.trim() || '',
+      imap_pass: $('snd-imap-pass')?.value || '',
       sender_name: $('snd-sender-name').value.trim(),
       sender_company: $('snd-sender-company').value.trim(),
       bound_categories: $('snd-bound-cats').value.trim(),
@@ -2523,6 +2643,17 @@ function bindEvents() {
   };
   $('snd-test-btn').addEventListener('click', () => testSelectedSender(false));
   $('snd-send-test-btn').addEventListener('click', () => testSelectedSender(true));
+  $('snd-test-imap-btn')?.addEventListener('click', async () => {
+    const id = $('snd-id').value;
+    if (!id) return;
+    $('snd-test-result').textContent = '正在验证此邮箱 IMAP 收件连接...';
+    try {
+      const res = await api(`/api/senders/${id}/test-imap`, { method: 'POST' });
+      $('snd-test-result').textContent = `✅ IMAP 收件连接成功！(${res.host}:${res.port} / ${res.user})`;
+    } catch (err) {
+      $('snd-test-result').textContent = `❌ IMAP 验证失败：${err.message}`;
+    }
+  });
 
   // Signature live previews & logo uploads
   $('snd-signature')?.addEventListener('input', (e) => {
@@ -3016,6 +3147,19 @@ function connectRealtimeSync() {
         `🔄 CRM 已更新并自动同步：新增/更新 ${info.analyzedCount || 0} 位${info.deletedCount ? `，清理已删除 ${info.deletedCount} 位` : ''}`,
         'success'
       );
+    }
+  });
+
+  es.addEventListener('followup_updated', async (evt) => {
+    let info = {};
+    try {
+      info = JSON.parse(evt.data || '{}');
+    } catch {
+      // ignore
+    }
+    await Promise.all([loadMeta(), loadFollowups()]);
+    if (info.humanReplies) {
+      showToast(`📬 检测到 ${info.humanReplies} 位客户真人回复并已自动通知销售`, 'success');
     }
   });
 
