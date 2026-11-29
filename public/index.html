@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f766e" />
   <title>CardOutreach · 智能客户分析与多邮箱开发信平台</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261129" />
 </head>
 <body>
   <!-- Login Screen (模仿 CardCRM) -->
@@ -49,7 +49,7 @@
           <span class="badge" id="nav-cust-count">0</span>
         </button>
         <button class="nav-item" data-tab="followups">
-          <span>🔁</span><span>定时跟踪回复</span>
+          <span>🔁</span><span>客户跟进与追踪</span>
           <span class="badge" id="nav-followup-count">0</span>
         </button>
         <button class="nav-item" data-tab="templates">
@@ -623,10 +623,10 @@
             <div class="stat-box"><div class="muted small">已结束</div><div class="stat-val" id="fu-stat-completed">0</div></div>
           </div>
 
-          <div class="card admin-only" style="margin-bottom:16px;" id="followup-config-card">
+          <div class="card" style="margin-bottom:16px;" id="followup-config-card">
             <div class="card-title-row">
               <h3>⏱️ 回复监控与自动跟进规则设置</h3>
-              <div class="btn-row">
+              <div class="btn-row admin-only">
                 <button type="button" class="btn btn-sm btn-outline" id="add-fu-step-btn">+ 增加一轮跟进</button>
                 <button type="button" class="btn btn-sm btn-primary" id="save-fu-steps-btn">💾 保存跟进规则</button>
               </div>
@@ -718,6 +718,7 @@
               <div class="btn-row">
                 <button type="button" class="btn btn-outline" id="settings-change-pwd-btn">修改我的密码</button>
                 <button type="button" class="btn btn-outline" id="settings-logout-btn">退出登录</button>
+                <button type="button" class="btn btn-primary" id="goto-followups-btn">🔁 打开客户跟进与 15分钟IMAP监控设置 →</button>
               </div>
             </div>
 
@@ -885,6 +886,7 @@
     <nav class="mobile-nav">
       <button class="mobile-nav-item active" data-tab="analysis">🧠<span>分析库</span></button>
       <button class="mobile-nav-item" data-tab="outreach">🎯<span>发送</span></button>
+      <button class="mobile-nav-item" data-tab="followups">🔁<span>客户跟进</span></button>
       <button class="mobile-nav-item" data-tab="templates">📝<span>模板</span></button>
       <button class="mobile-nav-item admin-only" data-tab="senders">📮<span>邮箱</span></button>
       <button class="mobile-nav-item" data-tab="settings">⚙️<span>设置</span></button>
@@ -1250,6 +1252,6 @@
   </div>
 
   <div class="toast-container" id="toast-container"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261129"></script>
 </body>
 </html>

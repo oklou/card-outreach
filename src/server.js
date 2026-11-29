@@ -209,7 +209,15 @@ export function createApp({
 
   const app = express();
   app.use(express.json({ limit: '10mb' }));
-  app.use(express.static(publicDir));
+  app.use(
+    express.static(publicDir, {
+      etag: false,
+      lastModified: false,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      },
+    })
+  );
 
   function parseCookies(cookieHeader = '') {
     const out = {};

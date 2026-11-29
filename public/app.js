@@ -1963,6 +1963,7 @@ function bindEvents() {
 
   $('goto-ai-settings-btn').addEventListener('click', () => switchTab('settings'));
   $('goto-senders-btn').addEventListener('click', () => switchTab('senders'));
+  $('goto-followups-btn')?.addEventListener('click', () => switchTab('followups'));
 
   // Analysis tab events
   $('sync-analysis-btn').addEventListener('click', () => runSyncAnalysis(false));
