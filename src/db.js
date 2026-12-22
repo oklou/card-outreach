@@ -448,6 +448,212 @@ function seedHolidayTemplates(db) {
   tx();
 }
 
+const EVENT_TEMPLATES = [
+  {
+    name: '🏛️ 欧洲展会邀请（ISH / MCE / 欧洲行业展会）',
+    template_type: 'event',
+    holiday_key: 'expo_eu',
+    target_countries: 'DE,GB,FR,IT,ES,NL,PL,BE,CH,AT,SE,DK,NO,PT,EU',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于德国、英国、法国、意大利、西班牙、荷兰等欧洲地区客户的展会邀约与展位预约。',
+    subject_template: 'Invitation: Meet {{sender_company}} at [Exhibition Name, City & Dates] — {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+We are excited to share that {{sender_company}} will be exhibiting at [Exhibition Name] in [City, Country] from [Dates], at Booth [Booth No.].
+
+Since {{company_or_team}} serves the European market, we would be delighted to welcome you to our booth to explore our latest European-standard press-fit piping systems (316L / 304 Stainless Steel, Carbon Steel, Copper M & V profiles), IPS series, and industrial valves with physical samples ready for hands-on inspection.
+
+Highlights at our booth:
+• Full European M-profile & V-profile compatibility and pressure-tested valve lines
+• Latest 2026 technical catalog, new fittings sizes, and factory-direct container consolidation options
+• One-on-one project discussion with our engineering & export team
+
+Could we reserve a convenient time slot for a brief meeting with you at Booth [Booth No.]? Simply reply with your preferred date and time, and we will arrange everything in advance.
+
+Looking forward to meeting you in Europe!
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🗽 美国展会邀请（AHR / WWETT / 北美行业展会）',
+    template_type: 'event',
+    holiday_key: 'expo_us',
+    target_countries: 'US,CA',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于美国与加拿大北美地区客户的展会邀请（AHR Expo、WWETT 等）。',
+    subject_template: 'Visit {{sender_company}} at [US Exhibition Name] ([City, Dates] · Booth [Booth No.]) — {{company_or_team}}',
+    body_template: `Hi {{greeting_name}},
+
+Hope everything is going great at {{company_or_team}}!
+
+Our team from {{sender_company}} will be exhibiting at [Exhibition Name] in [City, State] from [Dates] at Booth [Booth No.], and we would love to invite you to stop by and connect in person.
+
+We will be showcasing our US-standard Copper Press Fittings (Copper US), universal IPS Press Piping Systems (IPS GAS, Water, FKM, 316L/304), and press-end industrial valves engineered for North American commercial plumbing and HVAC contractors.
+
+At our booth, you can:
+• Inspect physical crimp samples and sealing profiles up close
+• Pick up our latest North American specification catalog & price reference
+• Discuss OEM/private-label programs and stocked warehouse supply options
+
+Let me know which day works best for you so we can set aside dedicated time and sample kits for {{company_or_team}}.
+
+See you at the show!
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🕌 中东展会邀请（Big 5 Global / WETEX / 中东行业展会）',
+    template_type: 'event',
+    holiday_key: 'expo_me',
+    target_countries: 'AE,SA,IL,TR',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于阿联酋、沙特阿拉伯、以色列、土耳其等中东地区客户的展会拜访邀请。',
+    subject_template: 'Invitation to Meet {{sender_company}} at [Middle East Exhibition Name] — Booth [Booth No.]',
+    body_template: `Dear {{greeting_name}},
+
+Greetings from {{sender_company}}!
+
+We are pleased to invite you and your team at {{company_or_team}} to visit us at [Exhibition Name] in [Dubai / Riyadh / City] from [Dates], Hall [Hall], Booth [Booth No.].
+
+As demand for reliable commercial plumbing, HVAC, gas, and industrial piping continues to grow across the Middle East, we are bringing a comprehensive display of our Copper, 316L/304 Stainless Steel, Carbon Steel press fittings, and high-pressure industrial valves.
+
+We would welcome the opportunity to:
+• Review upcoming project specs and technical certifications with {{company_or_team}}
+• Share physical product samples and competitive CIF Middle East port pricing
+• Schedule a private meeting at our booth or nearby hotel
+
+Please let us know if you plan to attend the exhibition so we can reserve a meeting slot for you.
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🌏 其他大区域展会邀请（广交会 / 亚太 / 拉美与全球展会）',
+    template_type: 'event',
+    holiday_key: 'expo_global',
+    target_countries: 'CN,HK,TW,SG,JP,KR,IN,AU,NZ,BR,MX,ZA,OTHER',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于亚太、澳洲、拉美、非洲及其他国际展会邀约（广交会 Canton Fair 等）。',
+    subject_template: 'Meet {{sender_company}} at [Exhibition Name, City & Dates] — Invitation for {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+We hope you are doing well at {{company_or_team}}!
+
+{{sender_company}} will be participating in [Exhibition Name] in [City, Country] from [Dates] at Booth [Booth No.], and we sincerely invite you to visit our stand.
+
+During the exhibition, we will present our complete range of press-fit piping systems, industrial valves, and new product lines designed for international project standards—with full technical catalogs and trial samples available on site.
+
+If you or your colleagues will be attending [Exhibition Name], please reply with your schedule so we can arrange a dedicated meeting time and prepare tailored materials for {{company_or_team}}.
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🏭 来访 ZEP 工厂邀请 · 产线考察与样品洽谈',
+    template_type: 'event',
+    holiday_key: 'visit_zep_factory',
+    target_countries: 'ALL',
+    language: 'en',
+    priority: 55,
+    is_default: 0,
+    is_active: 1,
+    description: '正式邀请全球各地客户莅临 ZEP 工厂参观产线、质检实验室并现场选品洽谈（全部国家适用）。',
+    subject_template: 'Warm Invitation to Visit the ZEP Tech Factory & Showroom — {{company_or_team}}',
+    body_template: `Dear {{greeting_name}},
+
+On behalf of everyone at {{sender_company}}, we would like to extend a warm invitation for you and your team at {{company_or_team}} to visit our ZEP manufacturing facility in China at your convenience.
+
+If you have upcoming travel plans to China—or are attending Canton Fair or other trade shows in the region—we would be honored to host you for a comprehensive factory tour, including:
+• Live tour of our automated CNC machining, press-fitting forming, and valve assembly workshops
+• Hands-on inspection of our pressure-testing laboratory and raw material QA process
+• Direct technical & commercial discussions with our engineers and export team on custom OEM specifications and pricing
+
+We will be glad to assist with official visa invitation letters (if needed), airport/high-speed rail pickup, hotel arrangements, and full itinerary support.
+
+Please let us know your tentative travel dates so we can plan a smooth and productive visit for you.
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🤝 客户拜访与当面洽谈邀请 · 携样上门交流',
+    template_type: 'event',
+    holiday_key: 'visit_customer',
+    target_countries: 'ALL',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '当 ZEP 团队赴客户所在国家/区域出差参展时，主动预约上门拜访 {{company_or_team}} 并携样面谈。',
+    subject_template: 'Visiting [City/Region] Soon — Would Love to Meet {{company_or_team}} in Person',
+    body_template: `Dear {{greeting_name}},
+
+Our team from {{sender_company}} will be traveling to [City / Country] from [Dates] to meet partners and visit local projects.
+
+Since {{company_or_team}} is an important contact for us in {{country_name}}, I would love to take this opportunity to stop by your office or meet briefly for coffee at your convenience. I can bring along physical press-fit piping and valve samples as well as our latest technical catalog for your evaluation.
+
+Even a 20–30 minute face-to-face introduction would be great to understand your current projects and see how we can support your future supply needs.
+
+Which day or time window during [Dates] might work best for you?
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+];
+
+function seedEventTemplates(db) {
+  const insert = db.prepare(`
+    INSERT INTO templates (
+      name, match_contact_type, match_product_keywords, match_tag_keywords,
+      template_type, holiday_key, target_countries,
+      language, priority, is_default, is_active, description, subject_template, body_template
+    ) VALUES (?, '', '', '', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const t of EVENT_TEMPLATES) {
+      insert.run(
+        t.name,
+        t.template_type,
+        t.holiday_key,
+        t.target_countries,
+        t.language,
+        t.priority,
+        t.is_active,
+        t.description,
+        t.subject_template,
+        t.body_template
+      );
+    }
+  });
+  tx();
+}
+
 function seedDefaultTemplates(db) {
   const insert = db.prepare(`
     INSERT INTO templates (
@@ -890,7 +1096,7 @@ Best regards,
       !String(rows[2]?.match_product_keywords || '').includes('IPS Valve');
 
     if (logCount === 0 && (isOldV1OrV2 || isOldV3WithoutIpsValves)) {
-      db.prepare("DELETE FROM templates WHERE COALESCE(template_type, 'outreach') != 'holiday'").run();
+      db.prepare("DELETE FROM templates WHERE COALESCE(template_type, 'outreach') NOT IN ('holiday', 'event')").run();
       seedDefaultTemplates(db);
     }
   }
@@ -900,6 +1106,13 @@ Best regards,
     .get().cnt;
   if (holidayCount === 0) {
     seedHolidayTemplates(db);
+  }
+
+  const eventCount = db
+    .prepare("SELECT COUNT(*) AS cnt FROM templates WHERE template_type = 'event'")
+    .get().cnt;
+  if (eventCount === 0) {
+    seedEventTemplates(db);
   }
 
   return new OutreachStore(db);
@@ -973,7 +1186,9 @@ export class OutreachStore {
           String(data.match_contact_type || '').trim(),
           String(data.match_product_keywords || '').trim(),
           String(data.match_tag_keywords || '').trim(),
-          String(data.template_type || 'outreach').trim() === 'holiday' ? 'holiday' : 'outreach',
+          ['outreach', 'holiday', 'event'].includes(String(data.template_type || 'outreach').trim())
+            ? String(data.template_type).trim()
+            : 'outreach',
           String(data.holiday_key || '').trim(),
           String(data.target_countries || '').trim(),
           String(data.language || 'en').trim() || 'en',
@@ -2195,8 +2410,10 @@ export class OutreachStore {
     return info.changes > 0;
   }
 
-  getRecentHolidaySendsMap(days = 14) {
+  getRecentHolidaySendsMap(days = 14, campaignType = 'holiday') {
     const lookback = Math.max(1, Number(days) || 14);
+    const kind = campaignType === 'event' ? 'event' : 'holiday';
+    const prefix = kind === 'event' ? 'event_%' : 'holiday_%';
     const rows = this.db
       .prepare(`
         SELECT l.customer_id, l.template_id, l.template_name, l.status, l.batch_id, l.created_at
@@ -2204,10 +2421,10 @@ export class OutreachStore {
         LEFT JOIN templates t ON t.id = l.template_id
         WHERE l.status IN ('sent', 'simulated')
           AND l.created_at >= datetime('now', 'localtime', ?)
-          AND (l.batch_id LIKE 'holiday_%' OR COALESCE(t.template_type, '') = 'holiday')
+          AND (l.batch_id LIKE ? OR COALESCE(t.template_type, '') = ?)
         ORDER BY l.id DESC
       `)
-      .all(`-${lookback} days`);
+      .all(`-${lookback} days`, prefix, kind);
     const map = new Map();
     for (const r of rows) {
       const cid = Number(r.customer_id);

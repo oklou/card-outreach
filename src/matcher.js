@@ -227,7 +227,7 @@ function keywordMatchesList(keyword, items) {
  */
 export function matchTemplateForCustomer(customer = {}, templates = []) {
   const active = templates.filter(
-    (t) => t && t.is_active !== 0 && t.is_active !== false && String(t.template_type || 'outreach') !== 'holiday'
+    (t) => t && t.is_active !== 0 && t.is_active !== false && String(t.template_type || 'outreach') === 'outreach'
   );
   if (!active.length) return null;
 

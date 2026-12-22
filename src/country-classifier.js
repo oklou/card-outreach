@@ -1,3 +1,22 @@
+export const REGION_CATALOG = [
+  { code: 'EU', name: '欧洲区', en: 'Europe', flag: '🇪🇺' },
+  { code: 'US', name: '美国与北美', en: 'US & North America', flag: '🇺🇸' },
+  { code: 'ME', name: '中东区', en: 'Middle East', flag: '🕌' },
+  { code: 'OTHER', name: '亚太及其他大区域', en: 'APAC & Other Regions', flag: '🌏' },
+  { code: 'UNKNOWN', name: '待确认国家', en: 'Unknown', flag: '❓' },
+];
+
+export function getRegionGroupForCountry(code = 'UNKNOWN') {
+  const c = String(code || '').trim().toUpperCase();
+  if (!c || c === 'UNKNOWN') return 'UNKNOWN';
+  if (['US', 'CA'].includes(c)) return 'US';
+  if (['GB', 'DE', 'FR', 'IT', 'ES', 'NL', 'PL', 'BE', 'CH', 'AT', 'SE', 'DK', 'NO', 'PT', 'EU'].includes(c)) {
+    return 'EU';
+  }
+  if (['AE', 'SA', 'IL', 'TR'].includes(c)) return 'ME';
+  return 'OTHER';
+}
+
 export const COUNTRY_CATALOG = [
   { code: 'US', name: '美国', en: 'United States', flag: '🇺🇸', holidayGroup: 'western' },
   { code: 'CA', name: '加拿大', en: 'Canada', flag: '🇨🇦', holidayGroup: 'western' },
@@ -41,20 +60,24 @@ const COUNTRY_BY_CODE = new Map(COUNTRY_CATALOG.map((c) => [c.code, c]));
 export function getCountryMeta(code = 'UNKNOWN', fallbackName = '') {
   const clean = String(code || '').trim().toUpperCase();
   if (clean && COUNTRY_BY_CODE.has(clean)) {
-    return COUNTRY_BY_CODE.get(clean);
+    const base = COUNTRY_BY_CODE.get(clean);
+    return { ...base, regionGroup: getRegionGroupForCountry(base.code) };
   }
   if (fallbackName) {
     const matched = findCountryByNameOrCode(fallbackName);
-    if (matched) return matched;
+    if (matched) return { ...matched, regionGroup: getRegionGroupForCountry(matched.code) };
+    const rCode = clean || 'OTHER';
     return {
-      code: clean || 'OTHER',
+      code: rCode,
       name: String(fallbackName).trim(),
       en: String(fallbackName).trim(),
       flag: '🌍',
       holidayGroup: 'global',
+      regionGroup: getRegionGroupForCountry(rCode),
     };
   }
-  return COUNTRY_BY_CODE.get('UNKNOWN');
+  const unk = COUNTRY_BY_CODE.get('UNKNOWN');
+  return { ...unk, regionGroup: 'UNKNOWN' };
 }
 
 export function findCountryByNameOrCode(val = '') {
@@ -266,18 +289,23 @@ const COUNTRY_RULES = [
   },
 ];
 
+function buildCountryResult(meta, source, reason) {
+  return {
+    country_code: meta.code,
+    country_name: meta.name,
+    country_en: meta.en,
+    flag: meta.flag,
+    holiday_group: meta.holidayGroup,
+    region_group: meta.regionGroup || getRegionGroupForCountry(meta.code),
+    source,
+    reason,
+  };
+}
+
 export function inferCustomerCountry(customer = {}, analysis = null, override = null) {
   if (override && override.country_code) {
     const meta = getCountryMeta(override.country_code, override.country_name);
-    return {
-      country_code: meta.code,
-      country_name: meta.name,
-      country_en: meta.en,
-      flag: meta.flag,
-      holiday_group: meta.holidayGroup,
-      source: 'manual',
-      reason: '手动指定国家',
-    };
+    return buildCountryResult(meta, 'manual', '手动指定国家');
   }
 
   const address = String(customer.address || '').trim();
@@ -294,16 +322,7 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
   if (address) {
     for (const rule of COUNTRY_RULES) {
       if (rule.textRe.test(address)) {
-        const meta = getCountryMeta(rule.code);
-        return {
-          country_code: meta.code,
-          country_name: meta.name,
-          country_en: meta.en,
-          flag: meta.flag,
-          holiday_group: meta.holidayGroup,
-          source: 'address',
-          reason: `由地址识别 (${address.slice(0, 40)})`,
-        };
+        return buildCountryResult(getCountryMeta(rule.code), 'address', `由地址识别 (${address.slice(0, 40)})`);
       }
     }
   }
@@ -312,16 +331,7 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
   if (urlText.trim()) {
     for (const rule of COUNTRY_RULES) {
       if (rule.domainRe && rule.domainRe.test(urlText)) {
-        const meta = getCountryMeta(rule.code);
-        return {
-          country_code: meta.code,
-          country_name: meta.name,
-          country_en: meta.en,
-          flag: meta.flag,
-          holiday_group: meta.holidayGroup,
-          source: 'domain',
-          reason: `由邮箱/域名后缀识别`,
-        };
+        return buildCountryResult(getCountryMeta(rule.code), 'domain', '由邮箱/域名后缀识别');
       }
     }
   }
@@ -331,16 +341,7 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
     const cleanPhone = phone.replace(/[^\d+()\-\s]/g, '').trim();
     for (const rule of COUNTRY_RULES) {
       if (rule.phoneRe && rule.phoneRe.test(cleanPhone)) {
-        const meta = getCountryMeta(rule.code);
-        return {
-          country_code: meta.code,
-          country_name: meta.name,
-          country_en: meta.en,
-          flag: meta.flag,
-          holiday_group: meta.holidayGroup,
-          source: 'phone',
-          reason: `由电话区号识别 (${phone})`,
-        };
+        return buildCountryResult(getCountryMeta(rule.code), 'phone', `由电话区号识别 (${phone})`);
       }
     }
   }
@@ -349,16 +350,7 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
   if (combinedText.trim()) {
     for (const rule of COUNTRY_RULES) {
       if (rule.textRe.test(combinedText)) {
-        const meta = getCountryMeta(rule.code);
-        return {
-          country_code: meta.code,
-          country_name: meta.name,
-          country_en: meta.en,
-          flag: meta.flag,
-          holiday_group: meta.holidayGroup,
-          source: 'notes',
-          reason: '由名片/备注信息识别',
-        };
+        return buildCountryResult(getCountryMeta(rule.code), 'notes', '由名片/备注信息识别');
       }
     }
   }
@@ -366,40 +358,13 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
   // 5. Fallback to analyzed market_region if present
   const region = String(analysis?.market_region || customer.market_region || '').trim();
   if (region === 'US') {
-    const meta = getCountryMeta('US');
-    return {
-      country_code: meta.code,
-      country_name: meta.name,
-      country_en: meta.en,
-      flag: meta.flag,
-      holiday_group: meta.holidayGroup,
-      source: 'market_region',
-      reason: '由 AI 分析市场区域 (US) 推断',
-    };
+    return buildCountryResult(getCountryMeta('US'), 'market_region', '由 AI 分析市场区域 (US) 推断');
   }
   if (region === 'EU') {
-    const meta = getCountryMeta('EU');
-    return {
-      country_code: meta.code,
-      country_name: meta.name,
-      country_en: meta.en,
-      flag: meta.flag,
-      holiday_group: meta.holidayGroup,
-      source: 'market_region',
-      reason: '由 AI 分析市场区域 (EU) 推断',
-    };
+    return buildCountryResult(getCountryMeta('EU'), 'market_region', '由 AI 分析市场区域 (EU) 推断');
   }
 
-  const unknown = getCountryMeta('UNKNOWN');
-  return {
-    country_code: unknown.code,
-    country_name: unknown.name,
-    country_en: unknown.en,
-    flag: unknown.flag,
-    holiday_group: unknown.holidayGroup,
-    source: 'unknown',
-    reason: '缺少地址/区号/域名线索，可手动归类',
-  };
+  return buildCountryResult(getCountryMeta('UNKNOWN'), 'unknown', '缺少地址/区号/域名线索，可手动归类');
 }
 
 export function doesTemplateMatchCountry(targetCountries = '', countryCode = '') {

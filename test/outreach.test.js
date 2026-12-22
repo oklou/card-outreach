@@ -1244,6 +1244,53 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     assert.match(holImgSent.html, new RegExp(`cid:att-${bigItem.id}@cardoutreach`));
     assert.match(holImgSent.html, /width="300" height="100"/);
     assert.equal(holImgSent.inlineAttachments[0].id, bigItem.id);
+
+    // Verify Exhibition & Visit Invitation campaign (EU/US/ME/Other regions + ZEP Factory Visit)
+    assert.equal(inferCustomerCountry({ address: 'Munich, Germany' }).region_group, 'EU');
+    assert.equal(inferCustomerCountry({ address: 'Houston, TX, USA' }).region_group, 'US');
+    assert.equal(inferCustomerCountry({ address: 'Dubai, UAE' }).region_group, 'ME');
+    assert.equal(inferCustomerCountry({ address: 'Tokyo, Japan' }).region_group, 'OTHER');
+
+    const evOvRes = await fetch(`${baseUrl}/api/campaign/overview?type=event`, { headers: { Cookie: cookie } });
+    assert.equal(evOvRes.status, 200);
+    const evOv = await evOvRes.json();
+    assert.equal(evOv.campaignType, 'event');
+    assert.ok(evOv.eventTemplates.length >= 6);
+    assert.ok(evOv.eventTemplates.some((t) => t.holiday_key === 'expo_eu'));
+    assert.ok(evOv.eventTemplates.some((t) => t.holiday_key === 'expo_us'));
+    assert.ok(evOv.eventTemplates.some((t) => t.holiday_key === 'expo_me'));
+    assert.ok(evOv.eventTemplates.some((t) => t.holiday_key === 'expo_global'));
+    assert.ok(evOv.eventTemplates.some((t) => t.holiday_key === 'visit_zep_factory'));
+
+    // Ensure regular product outreach matcher never picks event templates either
+    const regCheckAfterEvent = matchTemplateForCustomer({ name: 'Eu Buyer', market_region: 'EU' }, store.listTemplates({ activeOnly: true }));
+    assert.equal(regCheckAfterEvent?.template?.template_type || 'outreach', 'outreach');
+
+    const factoryTpl = evOv.eventTemplates.find((t) => t.holiday_key === 'visit_zep_factory');
+    const evSendRes = await fetch(`${baseUrl}/api/campaign/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: [targetCust.id],
+        templateId: factoryTpl.id,
+        campaignType: 'event',
+        senderId: sndJson.sender.id,
+        attachmentIds: [bigItem.id],
+        htmlOverride: `<p>Welcome to ZEP Tech Factory!</p><p><img src="/api/attachments/${bigItem.id}/content" width="300" height="100" style="width:300px;max-width:100%;height:auto;" /></p>`,
+        skipRecentDays: 0,
+        dryRun: false,
+        sync: true,
+      }),
+    });
+    assert.equal(evSendRes.status, 200);
+    const evJob = await evSendRes.json();
+    assert.equal(evJob.kind, 'event');
+    assert.ok(evJob.batchId.startsWith('event_'));
+    assert.equal(evJob.sent, 1);
+    const evSent = sentCalls[sentCalls.length - 1];
+    assert.match(evSent.subject, /ZEP Tech Factory/i);
+    assert.match(evSent.html, new RegExp(`cid:att-${bigItem.id}@cardoutreach`));
+    assert.equal(store.listFollowups().length, fuCountBefore);
   } finally {
     server.close();
     store.close();

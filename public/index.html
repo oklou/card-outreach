@@ -56,6 +56,10 @@
           <span>🎉</span><span>节假日群发</span>
           <span class="badge" id="nav-holiday-count">0</span>
         </button>
+        <button class="nav-item" data-tab="events">
+          <span>🎪</span><span>展会与拜访邀请</span>
+          <span class="badge" id="nav-events-count">0</span>
+        </button>
         <button class="nav-item" data-tab="templates">
           <span>📝</span><span>开发信模板库</span>
           <span class="badge" id="nav-tpl-count">0</span>
@@ -296,6 +300,7 @@
                     <select id="tpl-type">
                       <option value="outreach">🎯 常规商务开发信</option>
                       <option value="holiday">🎉 节假日祝福群发</option>
+                      <option value="event">🎪 展会与拜访邀请</option>
                     </select>
                   </label>
                 </div>
@@ -304,8 +309,8 @@
                   <label>匹配优先级 (数字越大越优先)
                     <input type="number" id="tpl-priority" value="100" />
                   </label>
-                  <label>节假日适用国家代码（逗号分隔，如 IL 或 US,CA,DE 或 ALL）
-                    <input type="text" id="tpl-target-countries" placeholder="节假日模板填写，如 US,CA,GB,DE 或 IL 或 ALL" />
+                  <label>适用国家/区域代码（逗号分隔，如 DE,GB,FR 或 IL 或 US,CA 或 ALL）
+                    <input type="text" id="tpl-target-countries" placeholder="节假日/展会模板填写，如 US,CA 或 DE,GB,FR 或 ALL" />
                   </label>
                 </div>
 
@@ -901,12 +906,12 @@
           </div>
         </section>
 
-        <!-- TAB 7: HOLIDAY GREETING MASS BROADCAST -->
+        <!-- TAB 7: HOLIDAY & EXHIBITION/VISIT MASS BROADCAST -->
         <section class="tab-panel" id="tab-holiday">
           <div class="page-head">
             <div>
-              <h1>🎉 节假日群发祝福（按国家自动归类）</h1>
-              <p class="muted">面向全部 CRM 客户（含已发过开发信的老客户），根据地址、电话区号、域名与备注按国家自动归类，精准发送圣诞节、犹太节日、新年等祝福邮件</p>
+              <h1 id="holiday-page-title">🎉 节假日群发祝福（按国家自动归类）</h1>
+              <p class="muted" id="holiday-page-subtitle">面向全部 CRM 客户（含已发过开发信的老客户），根据地址、电话区号、域名与备注按国家自动归类，精准发送圣诞节、犹太节日、新年等祝福邮件</p>
             </div>
             <div class="head-actions">
               <button class="btn btn-outline" id="holiday-detect-ai-btn">🤖 AI / 规则重新归类国家</button>
@@ -923,8 +928,8 @@
 
           <div class="card" style="margin-bottom:16px;">
             <div class="card-title-row">
-              <h3>1. 选择节假日祝福模板（支持自定义编辑与签名图片）</h3>
-              <button type="button" class="btn btn-sm btn-outline" id="holiday-edit-tpl-btn">✍️ 在模板库编辑此模板 / 插入签名</button>
+              <h3 id="holiday-step1-title">1. 选择节假日祝福模板（支持自定义编辑、图片与签名）</h3>
+              <button type="button" class="btn btn-sm btn-outline" id="holiday-edit-tpl-btn">✍️ 在模板库管理 / 新建此类模板</button>
             </div>
             <div class="holiday-tpl-grid" id="holiday-tpl-grid"></div>
           </div>
@@ -932,15 +937,16 @@
           <div class="holiday-split">
             <div class="card">
               <div class="card-title-row">
-                <h3>2. 按国家归类与选择群发客户</h3>
+                <h3>2. 按大区域 / 国家归类与选择群发客户</h3>
                 <span class="muted small" id="holiday-country-hint">点击上方模板可一键匹配适用国家</span>
               </div>
+              <div class="country-pill-bar" id="holiday-region-pills" style="margin-bottom:8px;"></div>
               <div class="country-pill-bar" id="holiday-country-pills" style="margin-bottom:10px;"></div>
 
               <div class="filter-grid" style="grid-template-columns:1.5fr auto;margin-bottom:8px;">
                 <input type="search" id="holiday-filter-q" placeholder="搜索姓名、公司、邮箱、地址、国家..." />
                 <div class="btn-row">
-                  <button type="button" class="btn btn-sm btn-primary" id="holiday-select-recommended-btn">🎯 一键勾选节日适配国家</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="holiday-select-recommended-btn">🎯 一键勾选模板适配客户</button>
                   <button type="button" class="btn btn-sm btn-outline" id="holiday-select-visible-btn">全选当前列表(含邮箱)</button>
                   <button type="button" class="btn btn-sm btn-outline" id="holiday-clear-select-btn">清空勾选</button>
                 </div>
@@ -957,7 +963,7 @@
 
             <div class="card">
               <div class="card-title-row">
-                <h3>3. 祝福模板编辑、签名图片与群发控制台</h3>
+                <h3 id="holiday-step3-title">3. 模板编辑、签名图片与群发控制台</h3>
                 <div class="btn-row">
                   <button type="button" class="btn btn-sm btn-primary admin-only" id="holiday-save-tpl-btn">💾 保存到节日模板</button>
                   <button type="button" class="btn btn-sm btn-outline" id="holiday-refresh-preview-btn">🔄 刷新预览</button>
@@ -1065,7 +1071,7 @@
 
                 <div class="btn-row">
                   <button type="button" class="btn btn-outline" id="holiday-sim-btn">🧪 模拟群发测试</button>
-                  <button type="button" class="btn btn-primary" id="holiday-send-btn">🚀 一键群发节日祝福 (<span id="holiday-send-count">0</span>)</button>
+                  <button type="button" class="btn btn-primary" id="holiday-send-btn"><span id="holiday-send-btn-text">🚀 一键群发节日祝福</span> (<span id="holiday-send-count">0</span>)</button>
                 </div>
               </div>
             </div>
@@ -1078,7 +1084,8 @@
       <button class="mobile-nav-item active" data-tab="analysis">🧠<span>分析库</span></button>
       <button class="mobile-nav-item" data-tab="outreach">🎯<span>发送</span></button>
       <button class="mobile-nav-item" data-tab="holiday">🎉<span>节假日</span></button>
-      <button class="mobile-nav-item" data-tab="followups">🔁<span>客户跟进</span></button>
+      <button class="mobile-nav-item" data-tab="events">🎪<span>展会</span></button>
+      <button class="mobile-nav-item" data-tab="followups">🔁<span>跟进</span></button>
       <button class="mobile-nav-item" data-tab="templates">📝<span>模板</span></button>
       <button class="mobile-nav-item admin-only" data-tab="senders">📮<span>邮箱</span></button>
       <button class="mobile-nav-item" data-tab="settings">⚙️<span>设置</span></button>

@@ -17,6 +17,7 @@ import {
 } from './analyzer.js';
 import {
   COUNTRY_CATALOG,
+  REGION_CATALOG,
   getCountryMeta,
   inferCustomerCountry,
 } from './country-classifier.js';
@@ -3035,16 +3036,19 @@ export function createApp({
     }
   });
 
-  // --- Holiday Greeting Mass Broadcast (All Customers Grouped by Country) ---
-  function buildHolidayOverviewPayload() {
+  // --- Holiday & Exhibition/Visit Mass Broadcast (All Customers Grouped by Country / Region) ---
+  function buildHolidayOverviewPayload(campaignType = 'holiday') {
+    const kind = campaignType === 'event' ? 'event' : 'holiday';
     const rawCustomers = crmReader.listCustomers({ limit: 5000 });
     const analyzedRows = analysisStore.listCustomers({ limit: 5000 });
     const analysisMap = new Map(analyzedRows.map((a) => [Number(a.customer_id), a]));
     const overridesMap = store.getCountryOverridesMap();
-    const recentHolidayMap = store.getRecentHolidaySendsMap(30);
+    const recentHolidayMap = store.getRecentHolidaySendsMap(30, kind);
     const lastSentMap = store.getLastSentMap();
 
     const summaryMap = new Map();
+    const regionCounts = new Map(REGION_CATALOG.map((r) => [r.code, { ...r, count: 0, emailCount: 0 }]));
+
     const customers = rawCustomers.map((raw) => {
       const analysis = analysisMap.get(Number(raw.id)) || null;
       const merged = mergeCustomerWithAnalysis(raw);
@@ -3062,6 +3066,7 @@ export function createApp({
           en: countryInfo.country_en,
           flag: countryInfo.flag,
           holidayGroup: countryInfo.holiday_group,
+          regionGroup: countryInfo.region_group || 'OTHER',
           count: 0,
           emailCount: 0,
         });
@@ -3069,6 +3074,12 @@ export function createApp({
       const bucket = summaryMap.get(countryInfo.country_code);
       bucket.count += 1;
       if (hasEmail) bucket.emailCount += 1;
+
+      const regBucket = regionCounts.get(countryInfo.region_group || 'OTHER');
+      if (regBucket) {
+        regBucket.count += 1;
+        if (hasEmail) regBucket.emailCount += 1;
+      }
 
       return {
         id: merged.id,
@@ -3089,6 +3100,7 @@ export function createApp({
         country_en: countryInfo.country_en,
         flag: countryInfo.flag,
         holiday_group: countryInfo.holiday_group,
+        region_group: countryInfo.region_group || 'OTHER',
         country_source: countryInfo.source,
         country_reason: countryInfo.reason,
         has_email: hasEmail,
@@ -3103,25 +3115,41 @@ export function createApp({
       return b.count - a.count;
     });
 
-    const holidayTemplates = store
-      .listTemplates({ activeOnly: false })
-      .filter((t) => String(t.template_type || 'outreach') === 'holiday');
+    const allTemplates = store.listTemplates({ activeOnly: false });
+    const holidayTemplates = allTemplates.filter((t) => String(t.template_type || 'outreach') === 'holiday');
+    const eventTemplates = allTemplates.filter((t) => String(t.template_type || 'outreach') === 'event');
 
     return {
+      campaignType: kind,
       totalCustomers: customers.length,
       emailCustomers: customers.filter((c) => c.has_email).length,
       classifiedCustomers: customers.filter((c) => c.country_code !== 'UNKNOWN').length,
+      regionSummary: Array.from(regionCounts.values()),
+      regionCatalog: REGION_CATALOG,
       countrySummary,
       countryCatalog: COUNTRY_CATALOG,
+      templates: kind === 'event' ? eventTemplates : holidayTemplates,
       holidayTemplates,
+      eventTemplates,
       customers,
     };
   }
 
-  app.get('/api/holiday/overview', requireAuth, async (_req, res) => {
+  app.get('/api/holiday/overview', requireAuth, async (req, res) => {
     try {
       await ensureCrmSynced();
-      res.json(buildHolidayOverviewPayload());
+      const kind = req.query?.type === 'event' ? 'event' : 'holiday';
+      res.json(buildHolidayOverviewPayload(kind));
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/campaign/overview', requireAuth, async (req, res) => {
+    try {
+      await ensureCrmSynced();
+      const kind = req.query?.type === 'event' ? 'event' : 'holiday';
+      res.json(buildHolidayOverviewPayload(kind));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -3129,7 +3157,7 @@ export function createApp({
 
   app.put('/api/holiday/customer-country', requireAuth, (req, res) => {
     try {
-      const { customerId, country_code = '' } = req.body || {};
+      const { customerId, country_code = '', campaignType = 'holiday' } = req.body || {};
       const cid = Number(customerId);
       if (!cid) return res.status(400).json({ error: '无效的客户 ID' });
       const cleanCode = String(country_code || '').trim().toUpperCase();
@@ -3143,7 +3171,7 @@ export function createApp({
           source: 'manual',
         });
       }
-      res.json({ ok: true, ...buildHolidayOverviewPayload() });
+      res.json({ ok: true, ...buildHolidayOverviewPayload(campaignType) });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -3151,7 +3179,7 @@ export function createApp({
 
   app.post('/api/holiday/customers/country-batch', requireAuth, (req, res) => {
     try {
-      const { customerIds = [], country_code = '' } = req.body || {};
+      const { customerIds = [], country_code = '', campaignType = 'holiday' } = req.body || {};
       const cleanIds = Array.isArray(customerIds)
         ? customerIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
         : [];
@@ -3168,7 +3196,7 @@ export function createApp({
           });
         }
       }
-      res.json({ ok: true, updated: cleanIds.length, ...buildHolidayOverviewPayload() });
+      res.json({ ok: true, updated: cleanIds.length, ...buildHolidayOverviewPayload(campaignType) });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -3177,9 +3205,9 @@ export function createApp({
   app.post('/api/holiday/detect-ai', requireAuth, async (req, res) => {
     try {
       await ensureCrmSynced();
-      const { onlyUnknown = true } = req.body || {};
+      const { onlyUnknown = true, campaignType = 'holiday' } = req.body || {};
       const settings = getEffectiveSettings();
-      const overview = buildHolidayOverviewPayload();
+      const overview = buildHolidayOverviewPayload(campaignType);
       const targets = overview.customers.filter((c) => (onlyUnknown ? c.country_code === 'UNKNOWN' : true));
       let aiUpdated = 0;
       const aiConfigured = settings.ai_provider !== 'none' && Boolean(settings.ai_api_key);
@@ -3226,18 +3254,19 @@ ${JSON.stringify(
         ok: true,
         aiUsed: aiConfigured,
         aiUpdated,
-        ...buildHolidayOverviewPayload(),
+        ...buildHolidayOverviewPayload(campaignType),
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  app.post('/api/holiday/send', requireAuth, async (req, res) => {
+  async function handleCampaignBroadcastSend(req, res, forcedType = null) {
     try {
       const {
         customerIds = [],
         templateId,
+        campaignType: bodyCampaignType,
         senderId = 'auto',
         cc,
         attachmentIds = null,
@@ -3252,15 +3281,19 @@ ${JSON.stringify(
 
       const tpl = store.getTemplate(templateId);
       if (!tpl) {
-        return res.status(400).json({ error: '请选择有效的节假日祝福模板' });
+        return res.status(400).json({ error: '请选择有效的模板' });
       }
+      const kind =
+        forcedType ||
+        (bodyCampaignType === 'event' || tpl.template_type === 'event' ? 'event' : 'holiday');
+      const kindLabel = kind === 'event' ? '展会与拜访邀请' : '节假日群发';
 
       const cleanIds = Array.isArray(customerIds)
         ? [...new Set(customerIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0))]
         : [];
       const customers = crmReader.getCustomersByIds(cleanIds);
       if (!customers.length) {
-        return res.status(400).json({ error: '请至少选择一位需要发送节假日祝福的客户' });
+        return res.status(400).json({ error: `请至少选择一位需要发送${kindLabel}邮件的客户` });
       }
 
       const settings = getEffectiveSettings();
@@ -3270,7 +3303,6 @@ ${JSON.stringify(
         });
       }
 
-      // Allow inline tweaks in the Holiday Broadcast editor without mutating the saved template unless user saved it
       const effectiveTpl = {
         ...tpl,
         subject_template: String(subjectOverride || '').trim() || tpl.subject_template,
@@ -3280,9 +3312,9 @@ ${JSON.stringify(
 
       const overridesMap = store.getCountryOverridesMap();
       const recentDaysNum = Math.max(0, Number(skipRecentDays) || 0);
-      const recentHolidayMap = recentDaysNum > 0 ? store.getRecentHolidaySendsMap(recentDaysNum) : new Map();
+      const recentHolidayMap = recentDaysNum > 0 ? store.getRecentHolidaySendsMap(recentDaysNum, kind) : new Map();
 
-      const batchId = `holiday_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const batchId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const explicitSenderId = senderId && senderId !== 'auto' ? Number(senderId) : null;
       const effectiveDelay =
         delayMs !== null && delayMs !== undefined
@@ -3293,7 +3325,7 @@ ${JSON.stringify(
 
       const job = {
         batchId,
-        kind: 'holiday',
+        kind,
         templateName: effectiveTpl.name,
         status: 'running',
         paused: false,
@@ -3311,7 +3343,7 @@ ${JSON.stringify(
       };
       batchJobs.set(batchId, job);
 
-      const runHolidayBatch = async () => {
+      const runCampaignBatch = async () => {
         for (let i = 0; i < customers.length; i++) {
           while (job.paused && !job.canceled) {
             job.status = 'paused';
@@ -3356,7 +3388,7 @@ ${JSON.stringify(
                 name: customer.name,
                 country: countryInfo.country_name,
                 status: 'skipped',
-                reason: `近${recentDaysNum}天已发送过同节日模板 (${alreadySameTpl.created_at})`,
+                reason: `近${recentDaysNum}天已发送过同模板 (${alreadySameTpl.created_at})`,
               });
               continue;
             }
@@ -3425,7 +3457,7 @@ ${JSON.stringify(
             needed_product: customer.needed_product || customer.inferred_products || '',
             template_id: tpl.id,
             template_name: effectiveTpl.name,
-            match_reason: `节假日群发 · ${countryInfo.flag} ${countryInfo.country_name}`,
+            match_reason: `${kindLabel} · ${countryInfo.flag} ${countryInfo.country_name}`,
             subject: rendered.subject,
             body: rendered.body,
             attachments: attachments.map((a) => ({ id: a.id, name: a.original_name })),
@@ -3464,11 +3496,11 @@ ${JSON.stringify(
       };
 
       if (sync) {
-        await runHolidayBatch();
+        await runCampaignBatch();
         return res.json(job);
       }
 
-      runHolidayBatch().catch((err) => {
+      runCampaignBatch().catch((err) => {
         job.status = 'error';
         job.error = err.message;
         job.finishedAt = new Date().toISOString();
@@ -3478,7 +3510,10 @@ ${JSON.stringify(
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
-  });
+  }
+
+  app.post('/api/holiday/send', requireAuth, (req, res) => handleCampaignBroadcastSend(req, res, 'holiday'));
+  app.post('/api/campaign/send', requireAuth, (req, res) => handleCampaignBroadcastSend(req, res, null));
 
   // SPA fallback
   app.get('*', (req, res) => {
