@@ -3243,7 +3243,7 @@ ${JSON.stringify(
         attachmentIds = null,
         subjectOverride = '',
         bodyOverride = '',
-        htmlOverride = '',
+        htmlOverride,
         skipRecentDays = 0,
         dryRun = false,
         delayMs = null,
@@ -3275,9 +3275,7 @@ ${JSON.stringify(
         ...tpl,
         subject_template: String(subjectOverride || '').trim() || tpl.subject_template,
         body_template: String(bodyOverride || '').trim() || tpl.body_template,
-        html_template: htmlOverride !== undefined && htmlOverride !== null && String(htmlOverride).trim() !== ''
-          ? String(htmlOverride)
-          : tpl.html_template || '',
+        html_template: htmlOverride !== undefined && htmlOverride !== null ? String(htmlOverride) : tpl.html_template || '',
       };
 
       const overridesMap = store.getCountryOverridesMap();

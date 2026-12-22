@@ -957,8 +957,11 @@
 
             <div class="card">
               <div class="card-title-row">
-                <h3>3. 祝福预览与群发控制台</h3>
-                <button type="button" class="btn btn-sm btn-outline" id="holiday-refresh-preview-btn">🔄 刷新预览</button>
+                <h3>3. 祝福模板编辑、签名图片与群发控制台</h3>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-sm btn-primary admin-only" id="holiday-save-tpl-btn">💾 保存到节日模板</button>
+                  <button type="button" class="btn btn-sm btn-outline" id="holiday-refresh-preview-btn">🔄 刷新预览</button>
+                </div>
               </div>
 
               <div class="form-stack">
@@ -973,17 +976,65 @@
                   </label>
                 </div>
 
-                <label>邮件主题（可本次微调）
+                <label>邮件主题（可本次微调或保存回模板）
                   <input type="text" id="holiday-subject-input" />
                 </label>
 
-                <label>祝福正文预览/微调（纯文本变量模板；若原模板含 HTML 图片签名，将自动沿用模板 HTML 签名）
-                  <textarea id="holiday-body-input" rows="7"></textarea>
-                </label>
+                <div class="var-bar">
+                  <span class="muted small">点击插入变量：</span>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{greeting_name}}">客户称呼</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{company_or_team}}">客户公司</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{country_name}}">所在国家</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{current_year}}">今年年份</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{sender_name}}">发件人</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{sender_company}}">发件公司</button>
+                  <button type="button" class="var-chip holiday-var-chip" data-var="{{sender_signature}}">发件人签名</button>
+                  <label class="btn btn-sm btn-outline admin-only" style="cursor:pointer;margin-left:auto;">
+                    🖼️ 插入图片到正文
+                    <input type="file" id="holiday-insert-image-input" accept="image/*" hidden />
+                  </label>
+                  <label class="btn btn-sm btn-outline admin-only" style="cursor:pointer;">
+                    ✍️ 插入签名图片
+                    <input type="file" id="holiday-insert-sig-image-input" accept="image/*" hidden />
+                  </label>
+                </div>
 
-                <div class="preview-panel" style="padding:10px;">
-                  <div class="muted small" id="holiday-preview-meta">实时祝福邮件效果预览（含签名图片 1:1 尺寸）</div>
-                  <iframe id="holiday-preview-frame" sandbox="allow-same-origin" class="email-preview-frame" style="min-height:220px;max-height:340px;" title="节假日祝福预览"></iframe>
+                <div class="editor-mode-bar">
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm btn-primary holiday-mode-btn" data-mode="text">📝 纯文本正文</button>
+                    <button type="button" class="btn btn-sm btn-outline holiday-mode-btn" data-mode="html">🎨 HTML 富文本 / 图片源码 <span class="badge" id="holiday-html-badge" style="margin-left:4px;">无</span></button>
+                  </div>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm btn-outline" id="holiday-sync-html-btn">🪄 从文本生成 HTML</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="holiday-clear-html-btn">清空 HTML</button>
+                  </div>
+                </div>
+
+                <div id="holiday-text-pane">
+                  <label>祝福正文（纯文本兜底）
+                    <textarea id="holiday-body-input" rows="7"></textarea>
+                  </label>
+                </div>
+
+                <div id="holiday-html-pane" class="hidden">
+                  <label>HTML 富文本正文（支持插入节日配图与签名图片；留空时按纯文本或发件箱 HTML 签名发送）
+                    <textarea id="holiday-html-input" rows="9" placeholder="点击上方「🖼️ 插入图片到正文」或「✍️ 插入签名图片」自动生成 <img> 标签..."></textarea>
+                  </label>
+                </div>
+
+                <div class="preview-panel" id="holiday-preview-box" style="padding:10px;">
+                  <div>
+                    <strong>👁️ 实时祝福邮件效果预览（含图片与签名 1:1 尺寸）</strong>
+                    <div class="muted small" id="holiday-preview-meta">正在加载预览...</div>
+                  </div>
+                  <div class="signature-status-bar small" id="holiday-signature-status"></div>
+                  <iframe id="holiday-preview-frame" sandbox="allow-same-origin" class="email-preview-frame" style="min-height:240px;max-height:360px;" title="节假日祝福预览"></iframe>
+                  <div id="holiday-preview-attachments" class="preview-att-strip hidden"></div>
+                </div>
+
+                <div>
+                  <div class="small bold" style="margin-bottom:6px;">随信附带的图片 / 签名 / 附件（图片可直接勾选附带或一键嵌入正文）</div>
+                  <div class="attachment-checks" id="holiday-attachment-checks"></div>
                 </div>
 
                 <div class="form-stack" style="background:#f8fafc;border:1px solid var(--border);padding:10px 12px;border-radius:10px;gap:8px;">

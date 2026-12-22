@@ -1208,6 +1208,42 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     const holDupJob = await holDupRes.json();
     assert.equal(holDupJob.sent, 0);
     assert.equal(holDupJob.skipped, 1);
+
+    // Verify Holiday templates save & send embedded body image + signature image with 1:1 inline CID rendering
+    const saveHolImgRes = await fetch(`${baseUrl}/api/templates/${hanukkahTpl.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        subject_template: hanukkahTpl.subject_template,
+        body_template: hanukkahTpl.body_template,
+        html_template: `<p>Chag Sameach {{greeting_name}}!</p><p><img src="/api/attachments/${bigItem.id}/content" width="300" height="100" style="width:300px;max-width:100%;height:auto;display:block;" /></p><div style="margin-top:12px;">{{sender_signature}}</div>`,
+        attachment_ids: String(bigItem.id),
+      }),
+    });
+    assert.equal(saveHolImgRes.status, 200);
+    const savedHolTpl = (await saveHolImgRes.json()).item;
+    assert.equal(savedHolTpl.template_type, 'holiday');
+
+    const holImgSendRes = await fetch(`${baseUrl}/api/holiday/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: [targetCust.id],
+        templateId: hanukkahTpl.id,
+        senderId: sndJson.sender.id,
+        attachmentIds: [bigItem.id],
+        skipRecentDays: 0,
+        dryRun: false,
+        sync: true,
+      }),
+    });
+    assert.equal(holImgSendRes.status, 200);
+    const holImgJob = await holImgSendRes.json();
+    assert.equal(holImgJob.sent, 1);
+    const holImgSent = sentCalls[sentCalls.length - 1];
+    assert.match(holImgSent.html, new RegExp(`cid:att-${bigItem.id}@cardoutreach`));
+    assert.match(holImgSent.html, /width="300" height="100"/);
+    assert.equal(holImgSent.inlineAttachments[0].id, bigItem.id);
   } finally {
     server.close();
     store.close();

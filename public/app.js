@@ -820,11 +820,12 @@ function refreshComposePreviewFrame() {
 
 function renderAttachmentCheckboxes(containerId, selectedIds = new Set()) {
   const el = $(containerId);
+  if (!el) return;
   if (!state.attachments.length) {
-    el.innerHTML = '<span class="muted small">暂无上传附件（可在「开发信模板库」底部上传产品目录 PDF 或图片）</span>';
+    el.innerHTML = '<span class="muted small">暂无上传附件（可在「开发信模板库」底部或上方按钮上传图片）</span>';
     return;
   }
-  const allowEmbed = containerId === 'tpl-attachment-checks';
+  const allowEmbed = containerId === 'tpl-attachment-checks' || containerId === 'holiday-attachment-checks';
   el.innerHTML = state.attachments
     .map((a) => {
       const isImg = isImageMime(a.mime_type, a.original_name);
@@ -845,14 +846,21 @@ function renderAttachmentCheckboxes(containerId, selectedIds = new Set()) {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        embedAttachmentImageIntoTemplate(Number(btn.dataset.attId));
+        const attId = Number(btn.dataset.attId);
+        if (containerId === 'holiday-attachment-checks') {
+          embedAttachmentImageIntoHoliday(attId);
+        } else {
+          embedAttachmentImageIntoTemplate(attId);
+        }
       });
     });
   }
 }
 
 function getCheckedAttachmentIds(containerId) {
-  return Array.from($(containerId).querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value));
+  const el = $(containerId);
+  if (!el) return [];
+  return Array.from(el.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value));
 }
 
 function renderCcSelector(checksContainerId, extraInputId, { preserveChecked = null, clearExtra = true } = {}) {
@@ -1181,6 +1189,84 @@ function scheduleTemplatePreview(delay = 220) {
   }, delay);
 }
 
+function renderSignatureStatusBar(sigStatus, res, senderText) {
+  if (!sigStatus) return;
+  if (res.signature) {
+    sigStatus.className = 'signature-status-bar ok small';
+    sigStatus.innerHTML = `<strong>✍️ 当前发件箱签名效果（${escapeHtml(senderText)}）：</strong><div class="signature-preview-body" style="margin-top:4px;">${signatureToPreviewHtml(
+      res.signature
+    )}</div>`;
+  } else if (/<img\b|signature|regards/i.test(res.previewHtml || '')) {
+    sigStatus.className = 'signature-status-bar small';
+    sigStatus.innerHTML = `<strong>✍️ 签名说明：</strong>当前所选发件箱未单独设置「专属签名」字段，模板正文自带结尾落款/HTML 签名；如需统一配置公司 Logo 或联系方式签名，请在「多发件邮箱管理」或「设置」中配置。`;
+  } else {
+    sigStatus.className = 'signature-status-bar warn small';
+    sigStatus.innerHTML = `⚠️ 当前选定发件邮箱（${escapeHtml(senderText)}）尚未填写签名，<code>{{sender_signature}}</code> 当前解析为空；请前往「多发件邮箱管理」或「设置」上传签名图片/联系方式，或直接点击上方「✍️ 插入签名图片」/「🖼️ 插入图片到正文」。`;
+  }
+}
+
+function renderPreviewAttachmentsStrip(attStrip, res, { htmlTextareaId, onEmbed, onResize }) {
+  if (!attStrip) return;
+  const atts = res.attachments || [];
+  const manualHtml = $(htmlTextareaId)?.value || '';
+  const inlineSet = new Set(Array.isArray(res.inlineImageIds) ? res.inlineImageIds : []);
+
+  if (!atts.length) {
+    attStrip.classList.add('hidden');
+    attStrip.innerHTML = '';
+    return;
+  }
+
+  attStrip.classList.remove('hidden');
+  attStrip.innerHTML = atts
+    .map((a) => {
+      const isImg = isImageMime(a.mime_type, a.original_name);
+      const embedded = inlineSet.has(Number(a.id)) || manualHtml.includes(`/api/attachments/${a.id}/content`);
+      const curW = isImg ? getEmbeddedImgWidthFromHtml(manualHtml, a.id) : null;
+      const natInfo = isImg && a.natural_width && a.natural_height ? `原图 ${a.natural_width}×${a.natural_height}` : '';
+      const sizePresets = [180, 260, 320, 480, 560];
+      return `
+        <div class="att-thumb-card" style="flex-wrap:wrap;">
+          ${isImg ? `<img src="/api/attachments/${a.id}/content" class="att-thumb-img" alt="" />` : '<span>📎</span>'}
+          <div>
+            <div class="bold">${escapeHtml(a.original_name)}</div>
+            <div class="muted" style="font-size:0.75rem;">${
+              isImg
+                ? `${embedded ? `已内嵌在正文${curW ? ` · 实际宽度 ${curW}px` : ''}` : '图片附件（文末自动内联，与预览 1:1 一致）'}${natInfo ? ` · ${natInfo}` : ''}`
+                : '文档附件'
+            }</div>
+          </div>
+          ${
+            isImg && embedded && manualHtml.includes(`/api/attachments/${a.id}/content`)
+              ? `<div class="btn-row" style="gap:4px;margin-left:auto;">
+                  ${sizePresets
+                    .map(
+                      (pw) =>
+                        `<button type="button" class="btn btn-sm ${curW === pw ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${pw}" style="padding:2px 6px;font-size:0.72rem;">${pw}px</button>`
+                    )
+                    .join('')}
+                  ${
+                    a.natural_width
+                      ? `<button type="button" class="btn btn-sm ${curW === a.natural_width ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${a.natural_width}" style="padding:2px 6px;font-size:0.72rem;">原宽(${a.natural_width}px)</button>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
+          ${isImg && !embedded ? `<button type="button" class="btn btn-sm btn-outline preview-embed-btn" data-att-id="${a.id}">嵌入正文指定位置</button>` : ''}
+        </div>
+      `;
+    })
+    .join('');
+
+  attStrip.querySelectorAll('.preview-embed-btn').forEach((btn) => {
+    btn.addEventListener('click', () => onEmbed(Number(btn.dataset.attId)));
+  });
+  attStrip.querySelectorAll('.tpl-img-resize-btn').forEach((btn) => {
+    btn.addEventListener('click', () => onResize(Number(btn.dataset.attId), Number(btn.dataset.width)));
+  });
+}
+
 async function refreshTemplatePreview() {
   const frame = $('tpl-preview-frame');
   if (!frame) return;
@@ -1202,88 +1288,19 @@ async function refreshTemplatePreview() {
       res.hasHtmlTemplate ? 'HTML 富文本（支持图片与签名）' : '纯文本 + 自动排版预览'
     }`;
 
-    const sigStatus = $('tpl-signature-status');
-    if (res.signature) {
-      sigStatus.className = 'signature-status-bar ok small';
-      sigStatus.innerHTML = `<strong>✍️ 当前发件箱签名效果（${escapeHtml(senderText)}）：</strong><div class="signature-preview-body" style="margin-top:4px;">${signatureToPreviewHtml(
-        res.signature
-      )}</div>`;
-    } else if (/<img\b|signature|regards/i.test(res.previewHtml || '')) {
-      sigStatus.className = 'signature-status-bar small';
-      sigStatus.innerHTML = `<strong>✍️ 签名说明：</strong>当前所选发件箱未单独设置「专属签名」字段，模板正文自带结尾落款/HTML 签名；如需统一配置公司 Logo 或联系方式签名，请在「多发件邮箱管理」或「设置」中配置。`;
-    } else {
-      sigStatus.className = 'signature-status-bar warn small';
-      sigStatus.innerHTML = `⚠️ 当前选定发件邮箱（${escapeHtml(senderText)}）尚未填写签名，<code>{{sender_signature}}</code> 当前解析为空；请前往「多发件邮箱管理」或「设置」上传签名图片/联系方式，或直接点击上方「🖼️ 插入图片到正文」。`;
-    }
-
-    const previewInner = res.previewHtml || plainTextToHtmlSnippet(res.body || '');
-    const atts = res.attachments || [];
-    const manualHtml = $('tpl-html')?.value || '';
-    const inlineSet = new Set(Array.isArray(res.inlineImageIds) ? res.inlineImageIds : []);
-
-    frame.srcdoc = wrapEmailPreviewDoc(previewInner);
-
-    const attStrip = $('tpl-preview-attachments');
-    if (atts.length) {
-      attStrip.classList.remove('hidden');
-      attStrip.innerHTML = atts
-        .map((a) => {
-          const isImg = isImageMime(a.mime_type, a.original_name);
-          const embedded = inlineSet.has(Number(a.id)) || manualHtml.includes(`/api/attachments/${a.id}/content`);
-          const curW = isImg ? getEmbeddedImgWidthFromHtml(manualHtml, a.id) : null;
-          const natInfo = isImg && a.natural_width && a.natural_height ? `原图 ${a.natural_width}×${a.natural_height}` : '';
-          const sizePresets = [180, 260, 320, 480, 560];
-          return `
-            <div class="att-thumb-card" style="flex-wrap:wrap;">
-              ${isImg ? `<img src="/api/attachments/${a.id}/content" class="att-thumb-img" alt="" />` : '<span>📎</span>'}
-              <div>
-                <div class="bold">${escapeHtml(a.original_name)}</div>
-                <div class="muted" style="font-size:0.75rem;">${
-                  isImg
-                    ? `${embedded ? `已内嵌在正文${curW ? ` · 实际宽度 ${curW}px` : ''}` : '图片附件（文末自动内联，与预览 1:1 一致）'}${natInfo ? ` · ${natInfo}` : ''}`
-                    : '文档附件'
-                }</div>
-              </div>
-              ${
-                isImg && embedded && manualHtml.includes(`/api/attachments/${a.id}/content`)
-                  ? `<div class="btn-row" style="gap:4px;margin-left:auto;">
-                      ${sizePresets
-                        .map(
-                          (pw) =>
-                            `<button type="button" class="btn btn-sm ${curW === pw ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${pw}" style="padding:2px 6px;font-size:0.72rem;">${pw}px</button>`
-                        )
-                        .join('')}
-                      ${
-                        a.natural_width
-                          ? `<button type="button" class="btn btn-sm ${curW === a.natural_width ? 'btn-primary' : 'btn-outline'} tpl-img-resize-btn" data-att-id="${a.id}" data-width="${a.natural_width}" style="padding:2px 6px;font-size:0.72rem;">原宽(${a.natural_width}px)</button>`
-                          : ''
-                      }
-                    </div>`
-                  : ''
-              }
-              ${isImg && !embedded ? `<button type="button" class="btn btn-sm btn-outline preview-embed-btn" data-att-id="${a.id}">嵌入正文指定位置</button>` : ''}
-            </div>
-          `;
-        })
-        .join('');
-      attStrip.querySelectorAll('.preview-embed-btn').forEach((btn) => {
-        btn.addEventListener('click', () => embedAttachmentImageIntoTemplate(Number(btn.dataset.attId)));
-      });
-      attStrip.querySelectorAll('.tpl-img-resize-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const aid = Number(btn.dataset.attId);
-          const w = Number(btn.dataset.width);
-          if (updateEmbeddedImgWidthInTextarea('tpl-html', aid, w)) {
-            updateTplHtmlBadge();
-            scheduleTemplatePreview(30);
-            showToast(`已调整图片发送宽度为 ${w}px（预览与实收邮件一致），记得点击「保存模板与绑定」`, 'success');
-          }
-        });
-      });
-    } else {
-      attStrip.classList.add('hidden');
-      attStrip.innerHTML = '';
-    }
+    renderSignatureStatusBar($('tpl-signature-status'), res, senderText);
+    frame.srcdoc = wrapEmailPreviewDoc(res.previewHtml || plainTextToHtmlSnippet(res.body || ''));
+    renderPreviewAttachmentsStrip($('tpl-preview-attachments'), res, {
+      htmlTextareaId: 'tpl-html',
+      onEmbed: (aid) => embedAttachmentImageIntoTemplate(aid),
+      onResize: (aid, w) => {
+        if (updateEmbeddedImgWidthInTextarea('tpl-html', aid, w)) {
+          updateTplHtmlBadge();
+          scheduleTemplatePreview(30);
+          showToast(`已调整图片发送宽度为 ${w}px（预览与实收邮件一致），记得点击「保存模板与绑定」`, 'success');
+        }
+      },
+    });
   } catch (err) {
     $('tpl-preview-meta').textContent = `预览生成失败：${err.message}`;
   }
@@ -1472,7 +1489,13 @@ function renderAttachmentLibrary() {
         $('tpl-html').value = $('tpl-html').value.replace(deadImgRe, '').trim();
         updateTplHtmlBadge();
       }
+      if ($('holiday-html-input')) {
+        $('holiday-html-input').value = $('holiday-html-input').value.replace(deadImgRe, '').trim();
+        updateHolidayHtmlBadge();
+      }
+      const holCheckedBefore = new Set(getCheckedAttachmentIds('holiday-attachment-checks').filter((x) => x !== delId));
       renderAttachmentCheckboxes('tpl-attachment-checks', checkedBefore);
+      renderAttachmentCheckboxes('holiday-attachment-checks', holCheckedBefore);
       renderAttachmentLibrary();
       scheduleTemplatePreview(30);
       showToast('附件已删除并自动清理失效图片引用');
@@ -3464,12 +3487,73 @@ function renderHolidayTemplateCards() {
   });
 }
 
+function setHolidayEditorMode(mode = 'text') {
+  document.querySelectorAll('.holiday-mode-btn').forEach((btn) => {
+    const active = btn.dataset.mode === mode;
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-outline', !active);
+  });
+  $('holiday-text-pane')?.classList.toggle('hidden', mode !== 'text');
+  $('holiday-html-pane')?.classList.toggle('hidden', mode !== 'html');
+}
+
+function updateHolidayHtmlBadge() {
+  const html = ($('holiday-html-input')?.value || '').trim();
+  const badge = $('holiday-html-badge');
+  if (!badge) return;
+  const hasImg = /<img\b/i.test(html);
+  badge.textContent = !html ? '无' : hasImg ? '含图HTML' : '有HTML';
+}
+
+function syncPlainTextToHolidayHtml(force = false) {
+  const ta = $('holiday-html-input');
+  if (!ta) return;
+  if (!force && ta.value.trim()) return;
+  const text = $('holiday-body-input')?.value || '';
+  const htmlBody = plainTextToHtmlSnippet(text).replace(
+    /\{\{\s*sender_signature\s*\}\}/g,
+    '<div style="margin-top:12px;">{{sender_signature}}</div>'
+  );
+  ta.value = htmlBody;
+  updateHolidayHtmlBadge();
+}
+
+function embedAttachmentImageIntoHoliday(attId) {
+  const att = state.attachments.find((a) => a.id === Number(attId));
+  if (!att) return;
+  const cb = $('holiday-attachment-checks')?.querySelector(`input[type="checkbox"][value="${att.id}"]`);
+  if (cb) cb.checked = true;
+
+  if (!$('holiday-html-input')?.value.trim()) {
+    syncPlainTextToHolidayHtml(true);
+  }
+  setHolidayEditorMode('html');
+  const imgTag = `\n<p>${buildClientImgTagHtml(att, 520, 'border-radius:6px;')}</p>\n`;
+  insertHtmlIntoEditor('holiday-html-input', imgTag);
+  updateHolidayHtmlBadge();
+  scheduleHolidayPreview(50);
+  $('holiday-preview-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  showToast(`已将图片「${att.original_name}」插入节日正文 HTML，可立即预览或点击「💾 保存到节日模板」`, 'success');
+}
+
 function syncHolidayEditorFromTemplate(tpl) {
   if (!tpl) return;
   if ($('holiday-subject-input')) $('holiday-subject-input').value = tpl.subject_template || '';
   if ($('holiday-body-input')) $('holiday-body-input').value = tpl.body_template || '';
-  if (tpl.default_sender_id && $('holiday-sender-select')) {
-    $('holiday-sender-select').value = String(tpl.default_sender_id);
+  if ($('holiday-html-input')) $('holiday-html-input').value = tpl.html_template || '';
+  updateHolidayHtmlBadge();
+  setHolidayEditorMode(tpl.html_template && /<img\b/i.test(tpl.html_template) ? 'html' : 'text');
+
+  const attIds = new Set(
+    String(tpl.attachment_ids || '')
+      .split(/[,，]/)
+      .map((x) => Number(x.trim()))
+      .filter(Boolean)
+  );
+  renderAttachmentCheckboxes('holiday-attachment-checks', attIds);
+
+  if ($('holiday-sender-select')) {
+    $('holiday-sender-select').value = tpl.default_sender_id ? String(tpl.default_sender_id) : 'auto';
   }
 }
 
@@ -3679,25 +3763,39 @@ async function refreshHolidayPreview() {
   if (!frame || !tpl) return;
   const customerId = $('holiday-preview-customer-select')?.value || '';
   const senderVal = $('holiday-sender-select')?.value || 'auto';
+  const attachmentIds = getCheckedAttachmentIds('holiday-attachment-checks');
   try {
     const res = await api('/api/templates/preview', {
       method: 'POST',
       body: {
         subject_template: $('holiday-subject-input')?.value || tpl.subject_template || '',
         body_template: $('holiday-body-input')?.value || tpl.body_template || '',
-        html_template: tpl.html_template || '',
+        html_template: $('holiday-html-input')?.value ?? tpl.html_template ?? '',
         default_sender_id: senderVal !== 'auto' ? Number(senderVal) : tpl.default_sender_id || null,
-        attachment_ids: tpl.attachment_ids || '',
+        attachment_ids: attachmentIds.join(', '),
         customerId: customerId ? Number(customerId) : null,
         includeIps: false,
       },
     });
     const senderText = res.sender ? `${res.sender.name} <${res.sender.email}>` : res.sender_email || '全局默认设置';
     if ($('holiday-preview-meta')) {
-      $('holiday-preview-meta').textContent = `发件人：${senderText} · 主题：${res.subject || '(空)'}`;
+      $('holiday-preview-meta').textContent = `发件人：${senderText} · 主题：${res.subject || '(空)'} · 模式：${
+        res.hasHtmlTemplate ? 'HTML 富文本（支持图片与签名）' : '纯文本 + 自动排版预览'
+      }`;
     }
-    const inner = res.previewHtml || plainTextToHtmlSnippet(res.body || '');
-    frame.srcdoc = wrapEmailPreviewDoc(inner);
+    renderSignatureStatusBar($('holiday-signature-status'), res, senderText);
+    frame.srcdoc = wrapEmailPreviewDoc(res.previewHtml || plainTextToHtmlSnippet(res.body || ''));
+    renderPreviewAttachmentsStrip($('holiday-preview-attachments'), res, {
+      htmlTextareaId: 'holiday-html-input',
+      onEmbed: (aid) => embedAttachmentImageIntoHoliday(aid),
+      onResize: (aid, w) => {
+        if (updateEmbeddedImgWidthInTextarea('holiday-html-input', aid, w)) {
+          updateHolidayHtmlBadge();
+          scheduleHolidayPreview(30);
+          showToast(`已调整图片宽度为 ${w}px（预览与实收一致），可点击「💾 保存到节日模板」`, 'success');
+        }
+      },
+    });
   } catch (err) {
     if ($('holiday-preview-meta')) $('holiday-preview-meta').textContent = `预览失败：${err.message}`;
   }
@@ -3743,8 +3841,10 @@ async function sendHolidayBroadcast(dryRun) {
         templateId: tpl.id,
         senderId: $('holiday-sender-select')?.value || 'auto',
         cc: getSelectedCcString('holiday-cc-checks', 'holiday-cc-extra'),
+        attachmentIds: getCheckedAttachmentIds('holiday-attachment-checks'),
         subjectOverride: $('holiday-subject-input')?.value || '',
         bodyOverride: $('holiday-body-input')?.value || '',
+        htmlOverride: $('holiday-html-input')?.value ?? '',
         skipRecentDays: $('holiday-skip-recent')?.checked ? 14 : 0,
         dryRun: Boolean(dryRun),
       },
@@ -3860,12 +3960,142 @@ function bindHolidayEvents() {
     showToast(`已定位到模板「${tpl.name}」，可编辑文字或插入签名图片`, 'success');
   });
 
-  ['holiday-subject-input', 'holiday-body-input'].forEach((id) => {
-    $(id)?.addEventListener('input', () => scheduleHolidayPreview(240));
+  ['holiday-subject-input', 'holiday-body-input', 'holiday-html-input'].forEach((id) => {
+    $(id)?.addEventListener('input', () => {
+      if (id === 'holiday-html-input') updateHolidayHtmlBadge();
+      scheduleHolidayPreview(240);
+    });
   });
   $('holiday-sender-select')?.addEventListener('change', () => scheduleHolidayPreview(40));
   $('holiday-preview-customer-select')?.addEventListener('change', () => scheduleHolidayPreview(20));
+  $('holiday-attachment-checks')?.addEventListener('change', () => scheduleHolidayPreview(40));
   $('holiday-refresh-preview-btn')?.addEventListener('click', () => refreshHolidayPreview());
+
+  document.querySelectorAll('.holiday-var-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const isHtmlMode = !$('holiday-html-pane')?.classList.contains('hidden');
+      const ta = isHtmlMode ? $('holiday-html-input') : $('holiday-body-input');
+      if (!ta) return;
+      const v = chip.dataset.var;
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + v + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + v.length;
+      scheduleHolidayPreview(120);
+    });
+  });
+
+  document.querySelectorAll('.holiday-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode;
+      if (mode === 'html' && !$('holiday-html-input')?.value.trim()) {
+        syncPlainTextToHolidayHtml(false);
+      }
+      setHolidayEditorMode(mode);
+    });
+  });
+
+  $('holiday-sync-html-btn')?.addEventListener('click', () => {
+    syncPlainTextToHolidayHtml(true);
+    setHolidayEditorMode('html');
+    scheduleHolidayPreview(50);
+    showToast('已按纯文本正文生成 HTML，可继续插入图片或签名');
+  });
+
+  $('holiday-clear-html-btn')?.addEventListener('click', () => {
+    if (!$('holiday-html-input')?.value.trim()) return;
+    $('holiday-html-input').value = '';
+    updateHolidayHtmlBadge();
+    setHolidayEditorMode('text');
+    scheduleHolidayPreview(50);
+    showToast('已清空 HTML，恢复纯文本祝福模板');
+  });
+
+  $('holiday-insert-image-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const att = await uploadImageAttachment(file);
+      const checked = new Set(getCheckedAttachmentIds('holiday-attachment-checks'));
+      checked.add(att.id);
+      renderAttachmentCheckboxes('holiday-attachment-checks', checked);
+      renderAttachmentCheckboxes('tpl-attachment-checks', new Set(getCheckedAttachmentIds('tpl-attachment-checks')));
+      renderAttachmentLibrary();
+      embedAttachmentImageIntoHoliday(att.id);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  $('holiday-insert-sig-image-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const att = await uploadImageAttachment(file);
+      const checked = new Set(getCheckedAttachmentIds('holiday-attachment-checks'));
+      checked.add(att.id);
+      renderAttachmentCheckboxes('holiday-attachment-checks', checked);
+      renderAttachmentCheckboxes('tpl-attachment-checks', new Set(getCheckedAttachmentIds('tpl-attachment-checks')));
+      renderAttachmentLibrary();
+      if (!$('holiday-html-input')?.value.trim()) {
+        syncPlainTextToHolidayHtml(true);
+      }
+      const sigTag = `\n<p style="margin-top:8px;">${buildClientImgTagHtml(att, 300, 'display:block;border-radius:4px;')}</p>\n`;
+      $('holiday-html-input').value = `${$('holiday-html-input').value.trimEnd()}${sigTag}`;
+      updateHolidayHtmlBadge();
+      setHolidayEditorMode('html');
+      scheduleHolidayPreview(40);
+      showToast(`已将签名图片「${att.original_name}」追加到节日模板底部，可点击「💾 保存到节日模板」`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  $('holiday-save-tpl-btn')?.addEventListener('click', async () => {
+    const tpl = getActiveHolidayTemplate();
+    if (!tpl) {
+      showToast('请先选择一个节日模板', 'error');
+      return;
+    }
+    const bodyVal = $('holiday-body-input')?.value.trim() || '';
+    const htmlVal = $('holiday-html-input')?.value.trim() || '';
+    const subjectVal = $('holiday-subject-input')?.value.trim() || '';
+    if (!subjectVal) {
+      showToast('邮件主题不能为空', 'error');
+      return;
+    }
+    if (!bodyVal && !htmlVal) {
+      showToast('正文与 HTML 不能同时为空', 'error');
+      return;
+    }
+    const senderSel = $('holiday-sender-select')?.value || 'auto';
+    try {
+      const res = await api(`/api/templates/${tpl.id}`, {
+        method: 'PUT',
+        body: {
+          subject_template: subjectVal,
+          body_template: bodyVal,
+          html_template: htmlVal,
+          attachment_ids: getCheckedAttachmentIds('holiday-attachment-checks').join(', '),
+          default_sender_id: senderSel !== 'auto' ? Number(senderSel) : null,
+        },
+      });
+      state.templates = res.templates || state.templates;
+      if (state.holidayOverview) {
+        state.holidayOverview.holidayTemplates = state.templates.filter((t) => t.template_type === 'holiday');
+        renderHolidayTemplateCards();
+      }
+      renderTemplatesTab();
+      showToast('💾 已将图片、签名与正文改动永久保存到当前节日模板', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
 
   $('holiday-add-cc-btn')?.addEventListener('click', async () => {
     const raw = $('holiday-cc-extra')?.value.trim() || '';
