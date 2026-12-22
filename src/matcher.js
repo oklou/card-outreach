@@ -114,6 +114,8 @@ export function buildTemplateVariables(customer = {}, senderProfile = {}) {
     sender_email: String(senderProfile.sender_email || '').trim(),
     sender_signature: signatureToPlainText(rawSig),
     sender_signature_html: signatureToHtml(rawSig),
+    current_year: String(new Date().getFullYear()),
+    country_name: String(customer.country_name || '').trim(),
   };
 }
 
@@ -224,7 +226,9 @@ function keywordMatchesList(keyword, items) {
  * 4. Default fallback template (`is_default = 1`).
  */
 export function matchTemplateForCustomer(customer = {}, templates = []) {
-  const active = templates.filter((t) => t && t.is_active !== 0 && t.is_active !== false);
+  const active = templates.filter(
+    (t) => t && t.is_active !== 0 && t.is_active !== false && String(t.template_type || 'outreach') !== 'holiday'
+  );
   if (!active.length) return null;
 
   const contactType = String(customer.contact_type || '').trim().toLowerCase();

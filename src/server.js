@@ -10,10 +10,16 @@ import { initOutreachDatabase } from './db.js';
 import { initAnalyzedDatabase } from './analysis-db.js';
 import {
   analyzeCustomerWithLLM,
+  callLlmJson,
   classifyInboundReplyWithAI,
   generateFollowupWithAI,
   LLM_PRESETS,
 } from './analyzer.js';
+import {
+  COUNTRY_CATALOG,
+  getCountryMeta,
+  inferCustomerCountry,
+} from './country-classifier.js';
 import { matchTemplateForCustomer, polishEmailWithAI, renderTemplate, plainTextBodyToHtml } from './matcher.js';
 import { parseEmlBuffer, sanitizeEmailHtml } from './eml-parser.js';
 import {
@@ -865,6 +871,7 @@ export function createApp({
       analysisStats: analysisStore.getStats(),
       followupStats: store.getFollowupStats(),
       categories,
+      countryCatalog: COUNTRY_CATALOG,
       stats: store.getStats(),
       smtpConfigured: hasAnySmtpAvailable(settings),
       senderAccounts,
@@ -3023,6 +3030,453 @@ export function createApp({
         sentBy: req.user.name || req.user.email,
       });
       res.json({ ok: true, ...summary, stats: store.getFollowupStats() });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // --- Holiday Greeting Mass Broadcast (All Customers Grouped by Country) ---
+  function buildHolidayOverviewPayload() {
+    const rawCustomers = crmReader.listCustomers({ limit: 5000 });
+    const analyzedRows = analysisStore.listCustomers({ limit: 5000 });
+    const analysisMap = new Map(analyzedRows.map((a) => [Number(a.customer_id), a]));
+    const overridesMap = store.getCountryOverridesMap();
+    const recentHolidayMap = store.getRecentHolidaySendsMap(30);
+    const lastSentMap = store.getLastSentMap();
+
+    const summaryMap = new Map();
+    const customers = rawCustomers.map((raw) => {
+      const analysis = analysisMap.get(Number(raw.id)) || null;
+      const merged = mergeCustomerWithAnalysis(raw);
+      const override = overridesMap.get(Number(raw.id)) || null;
+      const countryInfo = inferCustomerCountry(merged, analysis, override);
+      const email = String(merged.email || '').trim();
+      const hasEmail = Boolean(email && email.includes('@'));
+      const recentSends = recentHolidayMap.get(Number(raw.id)) || [];
+      const lastOutreach = lastSentMap.get(Number(raw.id)) || null;
+
+      if (!summaryMap.has(countryInfo.country_code)) {
+        summaryMap.set(countryInfo.country_code, {
+          code: countryInfo.country_code,
+          name: countryInfo.country_name,
+          en: countryInfo.country_en,
+          flag: countryInfo.flag,
+          holidayGroup: countryInfo.holiday_group,
+          count: 0,
+          emailCount: 0,
+        });
+      }
+      const bucket = summaryMap.get(countryInfo.country_code);
+      bucket.count += 1;
+      if (hasEmail) bucket.emailCount += 1;
+
+      return {
+        id: merged.id,
+        name: merged.name || '',
+        company: merged.company || '',
+        title: merged.title || '',
+        email,
+        phone: merged.phone || '',
+        address: merged.address || '',
+        website: merged.website || '',
+        contact_type: merged.contact_type || '',
+        needed_product: merged.needed_product || '',
+        tags: merged.tags || '',
+        notes: merged.notes || '',
+        market_region: analysis?.market_region || '',
+        country_code: countryInfo.country_code,
+        country_name: countryInfo.country_name,
+        country_en: countryInfo.country_en,
+        flag: countryInfo.flag,
+        holiday_group: countryInfo.holiday_group,
+        country_source: countryInfo.source,
+        country_reason: countryInfo.reason,
+        has_email: hasEmail,
+        recent_holiday_sends: recentSends.slice(0, 5),
+        last_outreach_at: lastOutreach?.created_at || '',
+      };
+    });
+
+    const countrySummary = Array.from(summaryMap.values()).sort((a, b) => {
+      if (a.code === 'UNKNOWN' && b.code !== 'UNKNOWN') return 1;
+      if (b.code === 'UNKNOWN' && a.code !== 'UNKNOWN') return -1;
+      return b.count - a.count;
+    });
+
+    const holidayTemplates = store
+      .listTemplates({ activeOnly: false })
+      .filter((t) => String(t.template_type || 'outreach') === 'holiday');
+
+    return {
+      totalCustomers: customers.length,
+      emailCustomers: customers.filter((c) => c.has_email).length,
+      classifiedCustomers: customers.filter((c) => c.country_code !== 'UNKNOWN').length,
+      countrySummary,
+      countryCatalog: COUNTRY_CATALOG,
+      holidayTemplates,
+      customers,
+    };
+  }
+
+  app.get('/api/holiday/overview', requireAuth, async (_req, res) => {
+    try {
+      await ensureCrmSynced();
+      res.json(buildHolidayOverviewPayload());
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/holiday/customer-country', requireAuth, (req, res) => {
+    try {
+      const { customerId, country_code = '' } = req.body || {};
+      const cid = Number(customerId);
+      if (!cid) return res.status(400).json({ error: '无效的客户 ID' });
+      const cleanCode = String(country_code || '').trim().toUpperCase();
+      if (!cleanCode || cleanCode === 'AUTO') {
+        store.clearCustomerCountryOverride(cid);
+      } else {
+        const meta = getCountryMeta(cleanCode);
+        store.setCustomerCountryOverride(cid, {
+          country_code: meta.code,
+          country_name: meta.name,
+          source: 'manual',
+        });
+      }
+      res.json({ ok: true, ...buildHolidayOverviewPayload() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/holiday/customers/country-batch', requireAuth, (req, res) => {
+    try {
+      const { customerIds = [], country_code = '' } = req.body || {};
+      const cleanIds = Array.isArray(customerIds)
+        ? customerIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
+        : [];
+      if (!cleanIds.length) return res.status(400).json({ error: '请先勾选客户' });
+      const cleanCode = String(country_code || '').trim().toUpperCase();
+      const meta = cleanCode && cleanCode !== 'AUTO' ? getCountryMeta(cleanCode) : null;
+      for (const cid of cleanIds) {
+        if (!meta) store.clearCustomerCountryOverride(cid);
+        else {
+          store.setCustomerCountryOverride(cid, {
+            country_code: meta.code,
+            country_name: meta.name,
+            source: 'manual',
+          });
+        }
+      }
+      res.json({ ok: true, updated: cleanIds.length, ...buildHolidayOverviewPayload() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/holiday/detect-ai', requireAuth, async (req, res) => {
+    try {
+      await ensureCrmSynced();
+      const { onlyUnknown = true } = req.body || {};
+      const settings = getEffectiveSettings();
+      const overview = buildHolidayOverviewPayload();
+      const targets = overview.customers.filter((c) => (onlyUnknown ? c.country_code === 'UNKNOWN' : true));
+      let aiUpdated = 0;
+      const aiConfigured = settings.ai_provider !== 'none' && Boolean(settings.ai_api_key);
+
+      if (aiConfigured && targets.length) {
+        const validCodes = COUNTRY_CATALOG.map((c) => `${c.code} (${c.name})`).join(', ');
+        const chunkSize = 30;
+        for (let i = 0; i < targets.length; i += chunkSize) {
+          const chunk = targets.slice(i, i + chunkSize);
+          const prompt = `Identify the country (ISO 2-letter code from this allowed list: ${validCodes}) for each business contact below using company name, address, phone prefix, email domain, website, or notes.
+Return STRICT JSON: {"results":[{"id":123,"country_code":"US"}]}. Use "UNKNOWN" if truly impossible to tell.
+Contacts:
+${JSON.stringify(
+  chunk.map((c) => ({
+    id: c.id,
+    name: c.name,
+    company: c.company,
+    address: c.address,
+    phone: c.phone,
+    email: c.email,
+    website: c.website,
+    notes: String(c.notes || '').slice(0, 200),
+  }))
+)}`;
+          const { parsed } = await callLlmJson(prompt, settings, { temperature: 0.1 });
+          const list = Array.isArray(parsed?.results) ? parsed.results : [];
+          for (const row of list) {
+            const cid = Number(row?.id);
+            const code = String(row?.country_code || '').trim().toUpperCase();
+            if (cid && code && code !== 'UNKNOWN') {
+              const meta = getCountryMeta(code);
+              store.setCustomerCountryOverride(cid, {
+                country_code: meta.code,
+                country_name: meta.name,
+                source: 'ai',
+              });
+              aiUpdated += 1;
+            }
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        aiUsed: aiConfigured,
+        aiUpdated,
+        ...buildHolidayOverviewPayload(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/holiday/send', requireAuth, async (req, res) => {
+    try {
+      const {
+        customerIds = [],
+        templateId,
+        senderId = 'auto',
+        cc,
+        attachmentIds = null,
+        subjectOverride = '',
+        bodyOverride = '',
+        htmlOverride = '',
+        skipRecentDays = 0,
+        dryRun = false,
+        delayMs = null,
+        sync = false,
+      } = req.body || {};
+
+      const tpl = store.getTemplate(templateId);
+      if (!tpl) {
+        return res.status(400).json({ error: '请选择有效的节假日祝福模板' });
+      }
+
+      const cleanIds = Array.isArray(customerIds)
+        ? [...new Set(customerIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0))]
+        : [];
+      const customers = crmReader.getCustomersByIds(cleanIds);
+      if (!customers.length) {
+        return res.status(400).json({ error: '请至少选择一位需要发送节假日祝福的客户' });
+      }
+
+      const settings = getEffectiveSettings();
+      if (!dryRun && !hasAnySmtpAvailable(settings)) {
+        return res.status(400).json({
+          error: '尚未配置任何可用发件邮箱。请先配置 SMTP 或勾选「模拟群发测试」。',
+        });
+      }
+
+      // Allow inline tweaks in the Holiday Broadcast editor without mutating the saved template unless user saved it
+      const effectiveTpl = {
+        ...tpl,
+        subject_template: String(subjectOverride || '').trim() || tpl.subject_template,
+        body_template: String(bodyOverride || '').trim() || tpl.body_template,
+        html_template: htmlOverride !== undefined && htmlOverride !== null && String(htmlOverride).trim() !== ''
+          ? String(htmlOverride)
+          : tpl.html_template || '',
+      };
+
+      const overridesMap = store.getCountryOverridesMap();
+      const recentDaysNum = Math.max(0, Number(skipRecentDays) || 0);
+      const recentHolidayMap = recentDaysNum > 0 ? store.getRecentHolidaySendsMap(recentDaysNum) : new Map();
+
+      const batchId = `holiday_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const explicitSenderId = senderId && senderId !== 'auto' ? Number(senderId) : null;
+      const effectiveDelay =
+        delayMs !== null && delayMs !== undefined
+          ? Math.max(0, Number(delayMs))
+          : dryRun
+            ? 40
+            : Math.max(0, Number(settings.send_delay_ms || 1500));
+
+      const job = {
+        batchId,
+        kind: 'holiday',
+        templateName: effectiveTpl.name,
+        status: 'running',
+        paused: false,
+        canceled: false,
+        dryRun: Boolean(dryRun),
+        total: customers.length,
+        processed: 0,
+        sent: 0,
+        simulated: 0,
+        failed: 0,
+        skipped: 0,
+        results: [],
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+      };
+      batchJobs.set(batchId, job);
+
+      const runHolidayBatch = async () => {
+        for (let i = 0; i < customers.length; i++) {
+          while (job.paused && !job.canceled) {
+            job.status = 'paused';
+            await sleep(250);
+          }
+          if (job.canceled) {
+            job.status = 'canceled';
+            break;
+          }
+          job.status = 'running';
+
+          const rawCustomer = customers[i];
+          const analysis = analysisStore.getCustomer(rawCustomer.id) || null;
+          const customer = mergeCustomerWithAnalysis(rawCustomer);
+          const override = overridesMap.get(Number(rawCustomer.id)) || null;
+          const countryInfo = inferCustomerCountry(customer, analysis, override);
+          customer.country_code = countryInfo.country_code;
+          customer.country_name = countryInfo.country_name;
+
+          const email = String(customer.email || '').trim();
+          if (!email || !email.includes('@')) {
+            job.processed += 1;
+            job.skipped += 1;
+            job.results.push({
+              customer_id: customer.id,
+              name: customer.name,
+              country: countryInfo.country_name,
+              status: 'skipped',
+              reason: '缺少有效邮箱',
+            });
+            continue;
+          }
+
+          if (recentDaysNum > 0) {
+            const recentForCust = recentHolidayMap.get(Number(customer.id)) || [];
+            const alreadySameTpl = recentForCust.find((r) => Number(r.template_id) === Number(tpl.id));
+            if (alreadySameTpl) {
+              job.processed += 1;
+              job.skipped += 1;
+              job.results.push({
+                customer_id: customer.id,
+                name: customer.name,
+                country: countryInfo.country_name,
+                status: 'skipped',
+                reason: `近${recentDaysNum}天已发送过同节日模板 (${alreadySameTpl.created_at})`,
+              });
+              continue;
+            }
+          }
+
+          const resolvedMailer = resolveEffectiveMailerConfig({
+            explicitSenderId,
+            analyzedCustomer: analysis,
+            template: effectiveTpl,
+            settings,
+          });
+
+          const rendered = renderTemplate(effectiveTpl, customer, resolvedMailer.smtpSettings, { includeIps: false });
+          const attachments = resolveAttachments(effectiveTpl, attachmentIds);
+          const outgoing = prepareOutgoingEmailPayload({
+            rendered,
+            finalBody: rendered.body,
+            templateAttachments: attachments,
+            senderSignature: resolvedMailer.smtpSettings.signature || '',
+          });
+
+          const ccList = normalizeEmailList(cc !== undefined ? cc : store.getDefaultAutoCcEmails()).filter(
+            (e) => e.toLowerCase() !== email.toLowerCase()
+          );
+
+          let logStatus = 'sent';
+          let errorMsg = '';
+          let messageId = '';
+
+          try {
+            const sendRes = await mailerImpl.sendOutreachEmail({
+              settings: resolvedMailer.smtpSettings,
+              to: email,
+              cc: ccList,
+              subject: rendered.subject,
+              text: rendered.body,
+              html: outgoing.html,
+              attachments,
+              inlineAttachments: outgoing.inlineAttachments,
+              dryRun: Boolean(dryRun),
+            });
+            logStatus = sendRes.status;
+            messageId = sendRes.messageId || '';
+            if (logStatus === 'simulated') job.simulated += 1;
+            else job.sent += 1;
+          } catch (err) {
+            logStatus = 'failed';
+            errorMsg = err.message;
+            job.failed += 1;
+          }
+
+          const usedSenderEmail =
+            resolvedMailer.senderAccount?.email ||
+            resolvedMailer.smtpSettings.sender_email ||
+            resolvedMailer.smtpSettings.smtp_user ||
+            '';
+          const usedSenderName = resolvedMailer.senderAccount?.name || '全局默认 SMTP';
+
+          const log = store.logSend({
+            batch_id: batchId,
+            customer_id: customer.id,
+            customer_name: customer.name,
+            customer_company: customer.company,
+            customer_email: email,
+            contact_type: customer.contact_type,
+            needed_product: customer.needed_product || customer.inferred_products || '',
+            template_id: tpl.id,
+            template_name: effectiveTpl.name,
+            match_reason: `节假日群发 · ${countryInfo.flag} ${countryInfo.country_name}`,
+            subject: rendered.subject,
+            body: rendered.body,
+            attachments: attachments.map((a) => ({ id: a.id, name: a.original_name })),
+            status: logStatus,
+            error_message: errorMsg,
+            message_id: messageId,
+            sender_account_id: resolvedMailer.senderAccount?.id || null,
+            sender_account_name: usedSenderName,
+            sender_email: usedSenderEmail,
+            sent_by: req.user.name || req.user.email,
+            cc_emails: ccList.join(', '),
+          });
+
+          job.processed += 1;
+          job.results.push({
+            customer_id: customer.id,
+            name: customer.name,
+            country: `${countryInfo.flag} ${countryInfo.country_name}`,
+            email,
+            template_name: effectiveTpl.name,
+            sender_email: usedSenderEmail,
+            status: logStatus,
+            error: errorMsg,
+            log_id: log.id,
+          });
+
+          if (i < customers.length - 1 && effectiveDelay > 0) {
+            await sleep(effectiveDelay);
+          }
+        }
+
+        if (!job.canceled) {
+          job.status = 'completed';
+        }
+        job.finishedAt = new Date().toISOString();
+      };
+
+      if (sync) {
+        await runHolidayBatch();
+        return res.json(job);
+      }
+
+      runHolidayBatch().catch((err) => {
+        job.status = 'error';
+        job.error = err.message;
+        job.finishedAt = new Date().toISOString();
+      });
+
+      res.status(202).json(job);
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

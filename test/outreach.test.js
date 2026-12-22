@@ -9,6 +9,7 @@ import { CRMReader } from '../src/crm-reader.js';
 import { matchTemplateForCustomer, renderTemplate } from '../src/matcher.js';
 import { initOutreachDatabase } from '../src/db.js';
 import { parseEmlBuffer } from '../src/eml-parser.js';
+import { inferCustomerCountry } from '../src/country-classifier.js';
 
 function createMockCrmDb(dbPath) {
   const db = new Database(dbPath);
@@ -1134,6 +1135,79 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     const delCcJson = await delCcRes.json();
     assert.equal(delCcJson.ok, true);
     assert.ok(!delCcJson.ccContacts.some((c) => c.email === 'cc-test@zeptech.com'));
+
+    // Verify Holiday Greeting Broadcast: country classification, overrides, and sending to ALL customers (including previously contacted ones)
+    assert.equal(inferCustomerCountry({ address: 'Tel Aviv, Israel', phone: '+972 3-5550199' }).country_code, 'IL');
+    assert.equal(inferCustomerCountry({ address: 'Munich, Germany', email: 'hans@pipe.de' }).country_code, 'DE');
+    assert.equal(inferCustomerCountry({ phone: '+44 20 7946 0958', website: 'https://ukpipe.co.uk' }).country_code, 'GB');
+    assert.equal(inferCustomerCountry({ address: 'Dubai, UAE', phone: '+971-4-5550100' }).country_code, 'AE');
+    assert.equal(inferCustomerCountry({ email: 'contact@example.com' }).country_code, 'UNKNOWN');
+
+    const holOvRes = await fetch(`${baseUrl}/api/holiday/overview`, { headers: { Cookie: cookie } });
+    assert.equal(holOvRes.status, 200);
+    const holOv = await holOvRes.json();
+    assert.ok(holOv.holidayTemplates.length >= 8);
+    assert.ok(holOv.holidayTemplates.some((t) => t.holiday_key === 'christmas'));
+    assert.ok(holOv.holidayTemplates.some((t) => t.holiday_key === 'jewish_hanukkah'));
+    assert.ok(holOv.holidayTemplates.some((t) => t.holiday_key === 'jewish_rosh_hashanah'));
+
+    // Ensure regular product matching NEVER picks a holiday template
+    const allTemplates = store.listTemplates({ activeOnly: true });
+    const regMatch = matchTemplateForCustomer({ name: 'Test', needed_product: 'Copper US' }, allTemplates);
+    assert.notEqual(regMatch?.template?.template_type, 'holiday');
+
+    // Override a customer to IL (Israel) and send Hanukkah greeting even though this customer was already sent regular outreach earlier!
+    const targetCust = targets[0];
+    const setCountryRes = await fetch(`${baseUrl}/api/holiday/customer-country`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ customerId: targetCust.id, country_code: 'IL' }),
+    });
+    assert.equal(setCountryRes.status, 200);
+    const setCountryJson = await setCountryRes.json();
+    const updatedTarget = setCountryJson.customers.find((c) => c.id === targetCust.id);
+    assert.equal(updatedTarget.country_code, 'IL');
+    assert.equal(updatedTarget.country_name, '以色列');
+
+    const hanukkahTpl = holOv.holidayTemplates.find((t) => t.holiday_key === 'jewish_hanukkah');
+    assert.ok(hanukkahTpl);
+    const fuCountBefore = store.listFollowups().length;
+    const holSendRes = await fetch(`${baseUrl}/api/holiday/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: [targetCust.id],
+        templateId: hanukkahTpl.id,
+        senderId: sndJson.sender.id,
+        dryRun: false,
+        sync: true,
+      }),
+    });
+    assert.equal(holSendRes.status, 200);
+    const holJob = await holSendRes.json();
+    assert.equal(holJob.sent, 1);
+    assert.equal(holJob.skipped, 0);
+    const holSentEmail = sentCalls[sentCalls.length - 1];
+    assert.match(holSentEmail.subject, /Hanukkah/i);
+    assert.equal(store.listFollowups().length, fuCountBefore);
+
+    // Re-running with skipRecentDays: 14 skips duplicate send of same holiday template
+    const holDupRes = await fetch(`${baseUrl}/api/holiday/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: [targetCust.id],
+        templateId: hanukkahTpl.id,
+        senderId: sndJson.sender.id,
+        skipRecentDays: 14,
+        dryRun: false,
+        sync: true,
+      }),
+    });
+    assert.equal(holDupRes.status, 200);
+    const holDupJob = await holDupRes.json();
+    assert.equal(holDupJob.sent, 0);
+    assert.equal(holDupJob.skipped, 1);
   } finally {
     server.close();
     store.close();

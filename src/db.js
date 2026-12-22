@@ -230,6 +230,224 @@ Best regards,
   },
 ];
 
+const HOLIDAY_TEMPLATES = [
+  {
+    name: '🎄 圣诞节与新年祝福（欧美及基督教文化国家）',
+    template_type: 'holiday',
+    holiday_key: 'christmas',
+    target_countries: 'US,CA,GB,DE,FR,IT,ES,NL,PL,BE,CH,AT,SE,DK,NO,PT,EU,AU,NZ,BR,MX,ZA,SG',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于美国、加拿大、英国、德国、法国、意大利、西班牙、荷兰、澳大利亚等圣诞节庆祝国家/地区客户。',
+    subject_template: "Merry Christmas & Warm Season's Greetings from {{sender_company}}",
+    body_template: `Dear {{greeting_name}},
+
+As the holiday season arrives, all of us at {{sender_company}} want to extend our warmest Christmas wishes to you and everyone at {{company_or_team}}.
+
+Thank you sincerely for your trust, support, and partnership over the past year. May this joyful season bring peace, health, and wonderful moments with your family and loved ones, and may the coming year be filled with continued success and prosperity.
+
+Wishing you a Merry Christmas and a Happy New Year!
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🕎 犹太节日 · 光明节祝福 Hanukkah（以色列/犹太客户）',
+    template_type: 'holiday',
+    holiday_key: 'jewish_hanukkah',
+    target_countries: 'IL',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于以色列及犹太文化背景客户的光明节（Hanukkah / Festival of Lights）节日祝福。',
+    subject_template: 'Chag Sameach! Warm Hanukkah Wishes from {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+Warmest wishes to you and everyone at {{company_or_team}} as you celebrate the Festival of Lights!
+
+May this Hanukkah bring bright moments, peace, good health, and joyful gatherings with family and friends. We truly appreciate our connection with {{company_or_team}} and look forward to continuing our cooperation in the year ahead.
+
+Chag Urim Sameach!
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🍎 犹太节日 · 犹太新年祝福 Rosh Hashanah（以色列/犹太客户）',
+    template_type: 'holiday',
+    holiday_key: 'jewish_rosh_hashanah',
+    target_countries: 'IL',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于以色列及犹太文化背景客户的犹太新年（Rosh Hashanah，公历9-10月）祝福。',
+    subject_template: "Shanah Tovah U'Metukah! Warm Rosh Hashanah Wishes from {{sender_company}}",
+    body_template: `Dear {{greeting_name}},
+
+As the Jewish New Year begins, everyone at {{sender_company}} wishes you and your team at {{company_or_team}} a sweet, healthy, and prosperous Rosh Hashanah.
+
+Thank you for your valued partnership. May the new year bring abundance, peace, and great success to you and your loved ones.
+
+Shanah Tovah U'Metukah!
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🍷 犹太节日 · 逾越节祝福 Passover / Pesach（以色列/犹太客户）',
+    template_type: 'holiday',
+    holiday_key: 'jewish_passover',
+    target_countries: 'IL',
+    language: 'en',
+    priority: 50,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于以色列及犹太文化背景客户的逾越节（Passover / Pesach，春季）祝福。',
+    subject_template: 'Chag Pesach Sameach! Warm Passover Wishes from {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+Wishing you and everyone at {{company_or_team}} a joyful and meaningful Passover!
+
+May this spring season of renewal bring peace, warmth, and wonderful memories with family and friends. Thank you for being a valued partner of {{sender_company}}.
+
+Chag Pesach Sameach!
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🎆 全球元旦 / 公历新年祝福（全部国家通用）',
+    template_type: 'holiday',
+    holiday_key: 'new_year',
+    target_countries: 'ALL',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于全球所有国家和宗教文化客户的元旦 / 新年通用问候祝福。',
+    subject_template: 'Happy New Year {{current_year}} — Warm Wishes from {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+Wishing you and everyone at {{company_or_team}} a very Happy New Year!
+
+We truly value the opportunity to work together and appreciate your trust throughout the past year. May the new year bring good health, fresh opportunities, and continued growth to your business.
+
+Looking forward to staying in touch and supporting your projects in {{current_year}}!
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🦃 北美感恩节祝福 Thanksgiving（美国/加拿大）',
+    template_type: 'holiday',
+    holiday_key: 'thanksgiving',
+    target_countries: 'US,CA',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于美国（11月第4个周四）和加拿大（10月）客户的感恩节感谢问候。',
+    subject_template: 'Happy Thanksgiving from All of Us at {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+During this Thanksgiving season, we want to share our genuine gratitude for your trust and partnership with {{sender_company}}.
+
+Working with partners like {{company_or_team}} is truly something we are thankful for. Wishing you and your family a relaxing holiday filled with warmth, good food, and joyful moments.
+
+Happy Thanksgiving!
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🧧 农历春节祝福 Chinese New Year（中国/港澳台/新加坡）',
+    template_type: 'holiday',
+    holiday_key: 'spring_festival',
+    target_countries: 'CN,HK,TW,SG',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于中国大陆、中国香港、中国台湾、新加坡及华人客户的新春祝福。',
+    subject_template: 'Warm Chinese New Year Wishes from {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+Warmest greetings for the Lunar New Year! On behalf of everyone at {{sender_company}}, we wish you and your team at {{company_or_team}} great health, happiness, and prosperity in the Year ahead.
+
+Thank you for your continued support and cooperation. Wishing you a joyful Spring Festival with your family and a thriving new year of business!
+
+Best regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+  {
+    name: '🌙 开斋节 / 宰牲节祝福 Eid Mubarak（中东及穆斯林国家）',
+    template_type: 'holiday',
+    holiday_key: 'eid',
+    target_countries: 'AE,SA,TR',
+    language: 'en',
+    priority: 45,
+    is_default: 0,
+    is_active: 1,
+    description: '适用于阿联酋、沙特阿拉伯、土耳其等中东/穆斯林文化国家客户的节日问候。',
+    subject_template: 'Eid Mubarak! Warm Wishes from {{sender_company}}',
+    body_template: `Dear {{greeting_name}},
+
+Eid Mubarak to you and everyone at {{company_or_team}}!
+
+May this blessed occasion bring peace, joy, health, and abundance to you and your loved ones. We deeply value our partnership and wish your business continued success.
+
+Warm regards,
+{{sender_name}}
+{{sender_company}}
+{{sender_signature}}`,
+  },
+];
+
+function seedHolidayTemplates(db) {
+  const insert = db.prepare(`
+    INSERT INTO templates (
+      name, match_contact_type, match_product_keywords, match_tag_keywords,
+      template_type, holiday_key, target_countries,
+      language, priority, is_default, is_active, description, subject_template, body_template
+    ) VALUES (?, '', '', '', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const t of HOLIDAY_TEMPLATES) {
+      insert.run(
+        t.name,
+        t.template_type,
+        t.holiday_key,
+        t.target_countries,
+        t.language,
+        t.priority,
+        t.is_active,
+        t.description,
+        t.subject_template,
+        t.body_template
+      );
+    }
+  });
+  tx();
+}
+
 function seedDefaultTemplates(db) {
   const insert = db.prepare(`
     INSERT INTO templates (
@@ -283,7 +501,18 @@ export function initOutreachDatabase(dbPath) {
       body_template TEXT NOT NULL,
       html_template TEXT DEFAULT '',
       attachment_ids TEXT DEFAULT '',
+      template_type TEXT DEFAULT 'outreach',
+      holiday_key TEXT DEFAULT '',
+      target_countries TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_country_overrides (
+      customer_id INTEGER PRIMARY KEY,
+      country_code TEXT NOT NULL,
+      country_name TEXT DEFAULT '',
+      source TEXT DEFAULT 'manual',
       updated_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -548,6 +777,15 @@ export function initOutreachDatabase(dbPath) {
   if (!tplCols.includes('html_template')) {
     db.exec("ALTER TABLE templates ADD COLUMN html_template TEXT DEFAULT ''");
   }
+  if (!tplCols.includes('template_type')) {
+    db.exec("ALTER TABLE templates ADD COLUMN template_type TEXT DEFAULT 'outreach'");
+  }
+  if (!tplCols.includes('holiday_key')) {
+    db.exec("ALTER TABLE templates ADD COLUMN holiday_key TEXT DEFAULT ''");
+  }
+  if (!tplCols.includes('target_countries')) {
+    db.exec("ALTER TABLE templates ADD COLUMN target_countries TEXT DEFAULT ''");
+  }
   const attCols = db.prepare('PRAGMA table_info(attachments)').all().map((c) => c.name);
   if (!attCols.includes('content_id')) {
     db.exec("ALTER TABLE attachments ADD COLUMN content_id TEXT DEFAULT ''");
@@ -652,9 +890,16 @@ Best regards,
       !String(rows[2]?.match_product_keywords || '').includes('IPS Valve');
 
     if (logCount === 0 && (isOldV1OrV2 || isOldV3WithoutIpsValves)) {
-      db.prepare('DELETE FROM templates').run();
+      db.prepare("DELETE FROM templates WHERE COALESCE(template_type, 'outreach') != 'holiday'").run();
       seedDefaultTemplates(db);
     }
+  }
+
+  const holidayCount = db
+    .prepare("SELECT COUNT(*) AS cnt FROM templates WHERE template_type = 'holiday'")
+    .get().cnt;
+  if (holidayCount === 0) {
+    seedHolidayTemplates(db);
   }
 
   return new OutreachStore(db);
@@ -665,6 +910,9 @@ const TEMPLATE_FIELDS = [
   'match_contact_type',
   'match_product_keywords',
   'match_tag_keywords',
+  'template_type',
+  'holiday_key',
+  'target_countries',
   'language',
   'priority',
   'is_default',
@@ -715,15 +963,19 @@ export class OutreachStore {
         .prepare(`
           INSERT INTO templates (
             name, match_contact_type, match_product_keywords, match_tag_keywords,
+            template_type, holiday_key, target_countries,
             language, priority, is_default, is_active, description,
             subject_template, body_template, html_template, attachment_ids, default_sender_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           name,
           String(data.match_contact_type || '').trim(),
           String(data.match_product_keywords || '').trim(),
           String(data.match_tag_keywords || '').trim(),
+          String(data.template_type || 'outreach').trim() === 'holiday' ? 'holiday' : 'outreach',
+          String(data.holiday_key || '').trim(),
+          String(data.target_countries || '').trim(),
           String(data.language || 'en').trim() || 'en',
           Number.isFinite(Number(data.priority)) ? Number(data.priority) : 100,
           isDefault,
@@ -1904,5 +2156,64 @@ export class OutreachStore {
   deleteCcContact(id) {
     const info = this.db.prepare('DELETE FROM cc_contacts WHERE id = ?').run(Number(id));
     return info.changes > 0;
+  }
+
+  // --- Customer Country Overrides & Holiday Broadcast Helpers ---
+  getCountryOverridesMap() {
+    const rows = this.db.prepare('SELECT * FROM customer_country_overrides').all();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(Number(r.customer_id), r);
+    }
+    return map;
+  }
+
+  setCustomerCountryOverride(customerId, { country_code, country_name = '', source = 'manual' } = {}) {
+    const id = Number(customerId);
+    const code = String(country_code || '').trim().toUpperCase();
+    if (!id || !code || code === 'AUTO') {
+      return this.clearCustomerCountryOverride(id);
+    }
+    this.db
+      .prepare(`
+        INSERT INTO customer_country_overrides (customer_id, country_code, country_name, source, updated_at)
+        VALUES (?, ?, ?, ?, datetime('now', 'localtime'))
+        ON CONFLICT(customer_id) DO UPDATE SET
+          country_code = excluded.country_code,
+          country_name = excluded.country_name,
+          source = excluded.source,
+          updated_at = datetime('now', 'localtime')
+      `)
+      .run(id, code, String(country_name || '').trim(), String(source || 'manual').trim());
+    return this.db.prepare('SELECT * FROM customer_country_overrides WHERE customer_id = ?').get(id);
+  }
+
+  clearCustomerCountryOverride(customerId) {
+    const info = this.db
+      .prepare('DELETE FROM customer_country_overrides WHERE customer_id = ?')
+      .run(Number(customerId));
+    return info.changes > 0;
+  }
+
+  getRecentHolidaySendsMap(days = 14) {
+    const lookback = Math.max(1, Number(days) || 14);
+    const rows = this.db
+      .prepare(`
+        SELECT l.customer_id, l.template_id, l.template_name, l.status, l.batch_id, l.created_at
+        FROM send_logs l
+        LEFT JOIN templates t ON t.id = l.template_id
+        WHERE l.status IN ('sent', 'simulated')
+          AND l.created_at >= datetime('now', 'localtime', ?)
+          AND (l.batch_id LIKE 'holiday_%' OR COALESCE(t.template_type, '') = 'holiday')
+        ORDER BY l.id DESC
+      `)
+      .all(`-${lookback} days`);
+    const map = new Map();
+    for (const r of rows) {
+      const cid = Number(r.customer_id);
+      if (!map.has(cid)) map.set(cid, []);
+      map.get(cid).push(r);
+    }
+    return map;
   }
 }

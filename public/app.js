@@ -25,6 +25,12 @@ const state = {
   lastSyncCheckAt: 0,
   syncRefreshTimer: null,
   eventsBound: false,
+  holidayOverview: null,
+  activeHolidayTplId: null,
+  holidayCountryFilter: 'ALL',
+  holidaySelectedIds: new Set(),
+  holidayBatchId: null,
+  holidayPreviewTimer: null,
 };
 
 function isImageMime(mime = '', filename = '') {
@@ -192,6 +198,7 @@ function switchTab(tabName) {
     analysis: '客户分析库',
     outreach: '开发信发送',
     followups: '定时跟踪回复',
+    holiday: '节假日群发',
     templates: '开发信模板库',
     senders: '多发件邮箱',
     logs: '发送记录',
@@ -202,6 +209,7 @@ function switchTab(tabName) {
   if (tabName === 'analysis') loadAnalysis();
   if (tabName === 'outreach') loadCustomers();
   if (tabName === 'followups') loadFollowups();
+  if (tabName === 'holiday') loadHolidayOverview();
   if (tabName === 'templates') renderTemplatesTab();
   if (tabName === 'senders') renderSendersTab();
   if (tabName === 'logs') loadLogs();
@@ -260,6 +268,7 @@ async function loadMeta() {
   $('nav-tpl-count').textContent = meta.stats.totalTemplates || 0;
   $('nav-sender-count').textContent = state.senders.filter((s) => s.is_active).length;
   $('nav-analysis-count').textContent = meta.analysisStats?.total || 0;
+  if ($('nav-holiday-count')) $('nav-holiday-count').textContent = crm.totalCustomers || 0;
   const fuStats = meta.followupStats || {};
   $('nav-followup-count').textContent = fuStats.due > 0 ? `${fuStats.due}到期` : fuStats.active || 0;
 
@@ -350,6 +359,21 @@ function populateSenderSelects() {
       opt.value = String(s.id);
       opt.textContent = `全部改用：${s.name} <${s.email}>`;
       batchSender.appendChild(opt);
+    }
+  }
+
+  const holidaySender = $('holiday-sender-select');
+  if (holidaySender) {
+    const prev = holidaySender.value;
+    holidaySender.innerHTML = '<option value="auto">🤖 自动按客户分析路由 / 默认邮箱</option>';
+    for (const s of activeSenders) {
+      const opt = document.createElement('option');
+      opt.value = String(s.id);
+      opt.textContent = `${s.name} <${s.email}>`;
+      holidaySender.appendChild(opt);
+    }
+    if (prev && Array.from(holidaySender.options).some((o) => o.value === prev)) {
+      holidaySender.value = prev;
     }
   }
 }
@@ -1295,6 +1319,8 @@ function renderTemplatesTab() {
         <div class="tpl-item ${activeClass} ${inactiveClass}" data-id="${t.id}">
           <div class="tpl-item-title">${escapeHtml(t.name)}</div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            ${t.template_type === 'holiday' ? `<span class="tag sim">🎉 节假日祝福</span>` : ''}
+            ${t.target_countries ? `<span class="tag region">${escapeHtml(t.target_countries)}</span>` : ''}
             ${
               prods.length
                 ? prods.slice(0, 4).map((p) => `<span class="tag product">${escapeHtml(p)}</span>`).join('') +
@@ -1336,6 +1362,8 @@ function fillTemplateForm(id) {
   $('tpl-editor-title').textContent = `编辑模板：${t.name}`;
   $('tpl-id').value = String(t.id);
   $('tpl-name').value = t.name;
+  if ($('tpl-type')) $('tpl-type').value = t.template_type === 'holiday' ? 'holiday' : 'outreach';
+  if ($('tpl-target-countries')) $('tpl-target-countries').value = t.target_countries || '';
   $('tpl-priority').value = t.priority;
 
   const ctSelect = $('tpl-contact-type-select');
@@ -1375,6 +1403,8 @@ function startNewTemplate() {
   $('tpl-editor-title').textContent = '新建开发信模板';
   $('tpl-id').value = '';
   $('tpl-name').value = '';
+  if ($('tpl-type')) $('tpl-type').value = 'outreach';
+  if ($('tpl-target-countries')) $('tpl-target-countries').value = '';
   $('tpl-priority').value = '100';
   $('tpl-contact-type-select').value = '';
   $('tpl-contact-type-custom').value = '';
@@ -2392,6 +2422,8 @@ function bindEvents() {
     const selectType = $('tpl-contact-type-select').value.trim();
     const payload = {
       name: $('tpl-name').value.trim(),
+      template_type: $('tpl-type') ? $('tpl-type').value : 'outreach',
+      target_countries: $('tpl-target-countries') ? $('tpl-target-countries').value.trim().toUpperCase() : '',
       priority: Number($('tpl-priority').value) || 100,
       match_contact_type: customType || selectType,
       default_sender_id: $('tpl-default-sender').value ? Number($('tpl-default-sender').value) : null,
@@ -3070,6 +3102,8 @@ function bindEvents() {
       errBox.classList.remove('hidden');
     }
   });
+
+  bindHolidayEvents();
 }
 
 async function loadUsers() {
@@ -3357,6 +3391,533 @@ async function showAppShell(user) {
   await Promise.all([loadMeta(), loadTemplatesAndAttachments()]);
   await Promise.all([loadAnalysis(), loadCustomers()]);
   connectRealtimeSync();
+}
+
+// --- TAB 7: HOLIDAY GREETING MASS BROADCAST ---
+function doesHolidayTplMatchCountry(targetCountries = '', countryCode = '') {
+  const raw = String(targetCountries || '').trim().toUpperCase();
+  if (!raw || raw === 'ALL') return true;
+  const targets = raw.split(/[,，\s]+/).filter(Boolean);
+  if (!targets.length || targets.includes('ALL')) return true;
+  return targets.includes(String(countryCode || '').trim().toUpperCase());
+}
+
+function getActiveHolidayTemplate() {
+  const tpls = state.holidayOverview?.holidayTemplates || [];
+  return tpls.find((t) => Number(t.id) === Number(state.activeHolidayTplId)) || tpls[0] || null;
+}
+
+function updateHolidaySelectedCounters() {
+  const count = state.holidaySelectedIds.size;
+  if ($('hol-stat-selected')) $('hol-stat-selected').textContent = String(count);
+  if ($('holiday-send-count')) $('holiday-send-count').textContent = String(count);
+  const ov = state.holidayOverview;
+  if (ov) {
+    if ($('hol-stat-total')) $('hol-stat-total').textContent = String(ov.totalCustomers || 0);
+    if ($('hol-stat-email')) $('hol-stat-email').textContent = String(ov.emailCustomers || 0);
+    if ($('hol-stat-classified')) $('hol-stat-classified').textContent = String(ov.classifiedCustomers || 0);
+    if ($('nav-holiday-count')) $('nav-holiday-count').textContent = String(ov.totalCustomers || 0);
+  }
+}
+
+function renderHolidayTemplateCards() {
+  const grid = $('holiday-tpl-grid');
+  if (!grid) return;
+  const tpls = state.holidayOverview?.holidayTemplates || [];
+  if (!tpls.length) {
+    grid.innerHTML = '<div class="muted small">暂无节假日模板，可在「开发信模板库」新建并将模板用途设为「🎉 节假日祝福群发」</div>';
+    return;
+  }
+  if (!state.activeHolidayTplId || !tpls.some((t) => Number(t.id) === Number(state.activeHolidayTplId))) {
+    state.activeHolidayTplId = tpls[0].id;
+    syncHolidayEditorFromTemplate(tpls[0]);
+  }
+  grid.innerHTML = tpls
+    .map((t) => {
+      const isActive = Number(t.id) === Number(state.activeHolidayTplId);
+      const targets = String(t.target_countries || 'ALL').trim();
+      const targetLabel = !targets || targets === 'ALL' ? '🌍 全球所有国家' : `🏳️ 适用: ${targets}`;
+      return `
+        <div class="holiday-tpl-card ${isActive ? 'active' : ''}" data-id="${t.id}">
+          <div style="font-weight:600;font-size:0.9rem;">${escapeHtml(t.name)}</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <span class="tag region">${escapeHtml(targetLabel)}</span>
+            ${/<img\b/i.test(t.html_template || '') ? '<span class="tag sent">🖼️ 含签名图片</span>' : ''}
+            ${!t.is_active ? '<span class="tag fail">已停用</span>' : ''}
+          </div>
+          <div class="muted small" style="line-height:1.35;">${escapeHtml(t.description || t.subject_template || '')}</div>
+        </div>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('.holiday-tpl-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const tpl = tpls.find((x) => Number(x.id) === Number(card.dataset.id));
+      if (!tpl) return;
+      state.activeHolidayTplId = tpl.id;
+      syncHolidayEditorFromTemplate(tpl);
+      renderHolidayTemplateCards();
+      renderHolidayCountryPills();
+      scheduleHolidayPreview(30);
+    });
+  });
+}
+
+function syncHolidayEditorFromTemplate(tpl) {
+  if (!tpl) return;
+  if ($('holiday-subject-input')) $('holiday-subject-input').value = tpl.subject_template || '';
+  if ($('holiday-body-input')) $('holiday-body-input').value = tpl.body_template || '';
+  if (tpl.default_sender_id && $('holiday-sender-select')) {
+    $('holiday-sender-select').value = String(tpl.default_sender_id);
+  }
+}
+
+function renderHolidayCountryPills() {
+  const bar = $('holiday-country-pills');
+  const ov = state.holidayOverview;
+  if (!bar || !ov) return;
+
+  const activeTpl = getActiveHolidayTemplate();
+  const targetCountries = activeTpl?.target_countries || 'ALL';
+  const total = ov.totalCustomers || 0;
+  const pills = [
+    `<button type="button" class="country-pill ${state.holidayCountryFilter === 'ALL' ? 'active' : ''}" data-code="ALL">🌐 全部国家 (${total})</button>`,
+  ];
+  for (const s of ov.countrySummary || []) {
+    const isRec = targetCountries !== 'ALL' && doesHolidayTplMatchCountry(targetCountries, s.code);
+    const isActive = state.holidayCountryFilter === s.code;
+    pills.push(
+      `<button type="button" class="country-pill ${isRec ? 'recommended' : ''} ${isActive ? 'active' : ''}" data-code="${escapeHtml(s.code)}" title="${isRec ? '当前选中节日模板推荐此国家' : ''}">${s.flag} ${escapeHtml(s.name)} (${s.count})${isRec ? ' ★' : ''}</button>`
+    );
+  }
+  bar.innerHTML = pills.join('');
+
+  if ($('holiday-country-hint') && activeTpl) {
+    const tc = String(activeTpl.target_countries || 'ALL').trim();
+    $('holiday-country-hint').textContent =
+      !tc || tc === 'ALL'
+        ? `当前模板适用全球所有国家`
+        : `带 ★ 为「${activeTpl.name.replace(/^[^\s]+\s*/, '')}」推荐国家 (${tc})`;
+  }
+
+  bar.querySelectorAll('.country-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.holidayCountryFilter = btn.dataset.code || 'ALL';
+      renderHolidayCountryPills();
+      renderHolidayCustomerList();
+    });
+  });
+}
+
+function populateHolidayCountryDropdowns() {
+  const catalog = state.holidayOverview?.countryCatalog || state.meta?.countryCatalog || [];
+  const batchSel = $('holiday-batch-country-select');
+  if (batchSel && catalog.length) {
+    const prev = batchSel.value;
+    batchSel.innerHTML = '<option value="AUTO">🔄 恢复自动识别</option>';
+    for (const c of catalog) {
+      if (c.code === 'UNKNOWN') continue;
+      const opt = document.createElement('option');
+      opt.value = c.code;
+      opt.textContent = `${c.flag} ${c.name} (${c.code})`;
+      batchSel.appendChild(opt);
+    }
+    if (prev) batchSel.value = prev;
+  }
+
+  const prevCustSel = $('holiday-preview-customer-select');
+  const customers = state.holidayOverview?.customers || [];
+  if (prevCustSel) {
+    const prev = prevCustSel.value;
+    prevCustSel.innerHTML = '<option value="">示例客户：Alexander Reece (US)</option>';
+    for (const c of customers.slice(0, 60)) {
+      const opt = document.createElement('option');
+      opt.value = String(c.id);
+      opt.textContent = `${c.flag} ${c.name || '未命名'} · ${c.company || c.email || ''} (${c.country_name})`;
+      prevCustSel.appendChild(opt);
+    }
+    if (prev && Array.from(prevCustSel.options).some((o) => o.value === prev)) {
+      prevCustSel.value = prev;
+    }
+  }
+}
+
+function getFilteredHolidayCustomers() {
+  const ov = state.holidayOverview;
+  if (!ov) return [];
+  const q = String($('holiday-filter-q')?.value || '').trim().toLowerCase();
+  return (ov.customers || []).filter((c) => {
+    if (state.holidayCountryFilter !== 'ALL' && c.country_code !== state.holidayCountryFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = `${c.name} ${c.company} ${c.email} ${c.address} ${c.country_name} ${c.country_code} ${c.notes}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderHolidayCustomerList() {
+  const box = $('holiday-customer-list');
+  const ov = state.holidayOverview;
+  if (!box || !ov) return;
+  const rows = getFilteredHolidayCustomers();
+  const catalog = ov.countryCatalog || [];
+  const activeTpl = getActiveHolidayTemplate();
+
+  if (!rows.length) {
+    box.innerHTML = '<div class="muted small" style="padding:18px;text-align:center;">当前筛选条件下暂无客户</div>';
+    updateHolidaySelectedCounters();
+    return;
+  }
+
+  const optionsHtml = (selectedCode) => {
+    let html = `<option value="AUTO"${selectedCode === 'UNKNOWN' ? ' selected' : ''}>❓ 未识别 / 自动</option>`;
+    for (const cat of catalog) {
+      if (cat.code === 'UNKNOWN') continue;
+      html += `<option value="${escapeHtml(cat.code)}"${selectedCode === cat.code ? ' selected' : ''}>${cat.flag} ${escapeHtml(cat.name)}</option>`;
+    }
+    return html;
+  };
+
+  box.innerHTML = rows
+    .map((c) => {
+      const checked = state.holidaySelectedIds.has(Number(c.id));
+      const sameTplSent = activeTpl && (c.recent_holiday_sends || []).find((r) => Number(r.template_id) === Number(activeTpl.id));
+      const anyHolidaySent = (c.recent_holiday_sends || [])[0];
+      return `
+        <div class="holiday-customer-row">
+          <input type="checkbox" class="hol-row-cb" data-id="${c.id}" ${checked ? 'checked' : ''} ${!c.has_email ? 'disabled title="无有效邮箱"' : ''} />
+          <div>
+            <div class="bold">${escapeHtml(c.name || '未命名')}${c.company ? ` <span class="muted small">· ${escapeHtml(c.company)}</span>` : ''}</div>
+            <div class="muted small">${escapeHtml(c.address || c.phone || c.country_reason || '无地址')}</div>
+          </div>
+          <div style="word-break:break-all;">
+            ${c.has_email ? escapeHtml(c.email) : '<span class="tag fail">无邮箱</span>'}
+            ${c.last_outreach_at ? `<div class="muted" style="font-size:0.72rem;">已发过开发信（节假日仍可发送）</div>` : ''}
+          </div>
+          <div>
+            <select class="hol-country-select" data-id="${c.id}" title="${escapeHtml(c.country_reason || '')}">
+              ${optionsHtml(c.country_code)}
+            </select>
+            <div class="muted" style="font-size:0.7rem;margin-top:2px;">${c.country_source === 'manual' ? '手动指定' : c.country_source === 'ai' ? 'AI识别' : escapeHtml(c.country_reason || '')}</div>
+          </div>
+          <div>
+            ${
+              sameTplSent
+                ? `<span class="tag sim">已发此节日 (${escapeHtml(sameTplSent.created_at.slice(5, 16))})</span>`
+                : anyHolidaySent
+                  ? `<span class="tag">近期发过祝福 (${escapeHtml(anyHolidaySent.created_at.slice(5, 16))})</span>`
+                  : `<span class="tag">${c.has_email ? '待发送祝福' : '待补邮箱'}</span>`
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  box.querySelectorAll('.hol-row-cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = Number(cb.dataset.id);
+      if (cb.checked) state.holidaySelectedIds.add(id);
+      else state.holidaySelectedIds.delete(id);
+      updateHolidaySelectedCounters();
+    });
+  });
+
+  box.querySelectorAll('.hol-country-select').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      try {
+        const res = await api('/api/holiday/customer-country', {
+          method: 'PUT',
+          body: { customerId: Number(sel.dataset.id), country_code: sel.value },
+        });
+        state.holidayOverview = res;
+        populateHolidayCountryDropdowns();
+        renderHolidayCountryPills();
+        renderHolidayCustomerList();
+        showToast('已更新客户国家归类', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  updateHolidaySelectedCounters();
+}
+
+function selectHolidayRecommendedCustomers() {
+  const ov = state.holidayOverview;
+  const tpl = getActiveHolidayTemplate();
+  if (!ov || !tpl) return;
+  const target = tpl.target_countries || 'ALL';
+  let added = 0;
+  state.holidaySelectedIds.clear();
+  for (const c of ov.customers || []) {
+    if (!c.has_email) continue;
+    if (doesHolidayTplMatchCountry(target, c.country_code)) {
+      state.holidaySelectedIds.add(Number(c.id));
+      added += 1;
+    }
+  }
+  renderHolidayCustomerList();
+  showToast(`已按模板适用国家勾选 ${added} 位有效邮箱客户`, 'success');
+}
+
+function scheduleHolidayPreview(delay = 180) {
+  if (state.holidayPreviewTimer) clearTimeout(state.holidayPreviewTimer);
+  state.holidayPreviewTimer = setTimeout(() => {
+    refreshHolidayPreview().catch(() => {});
+  }, delay);
+}
+
+async function refreshHolidayPreview() {
+  const frame = $('holiday-preview-frame');
+  const tpl = getActiveHolidayTemplate();
+  if (!frame || !tpl) return;
+  const customerId = $('holiday-preview-customer-select')?.value || '';
+  const senderVal = $('holiday-sender-select')?.value || 'auto';
+  try {
+    const res = await api('/api/templates/preview', {
+      method: 'POST',
+      body: {
+        subject_template: $('holiday-subject-input')?.value || tpl.subject_template || '',
+        body_template: $('holiday-body-input')?.value || tpl.body_template || '',
+        html_template: tpl.html_template || '',
+        default_sender_id: senderVal !== 'auto' ? Number(senderVal) : tpl.default_sender_id || null,
+        attachment_ids: tpl.attachment_ids || '',
+        customerId: customerId ? Number(customerId) : null,
+        includeIps: false,
+      },
+    });
+    const senderText = res.sender ? `${res.sender.name} <${res.sender.email}>` : res.sender_email || '全局默认设置';
+    if ($('holiday-preview-meta')) {
+      $('holiday-preview-meta').textContent = `发件人：${senderText} · 主题：${res.subject || '(空)'}`;
+    }
+    const inner = res.previewHtml || plainTextToHtmlSnippet(res.body || '');
+    frame.srcdoc = wrapEmailPreviewDoc(inner);
+  } catch (err) {
+    if ($('holiday-preview-meta')) $('holiday-preview-meta').textContent = `预览失败：${err.message}`;
+  }
+}
+
+async function loadHolidayOverview() {
+  try {
+    const data = await api('/api/holiday/overview');
+    state.holidayOverview = data;
+    populateHolidayCountryDropdowns();
+    renderHolidayTemplateCards();
+    renderHolidayCountryPills();
+    renderHolidayCustomerList();
+    renderCcSelector('holiday-cc-checks', 'holiday-cc-extra');
+    scheduleHolidayPreview(40);
+  } catch (err) {
+    showToast(`加载节假日群发列表失败：${err.message}`, 'error');
+  }
+}
+
+async function sendHolidayBroadcast(dryRun) {
+  const tpl = getActiveHolidayTemplate();
+  if (!tpl) {
+    showToast('请先选择一个节假日祝福模板', 'error');
+    return;
+  }
+  const customerIds = Array.from(state.holidaySelectedIds);
+  if (!customerIds.length) {
+    showToast('请先勾选需要发送节假日祝福的客户', 'error');
+    return;
+  }
+
+  $('holiday-progress')?.classList.remove('hidden');
+  $('holiday-results').innerHTML = '';
+  $('holiday-progress-fill').style.width = '0%';
+  $('holiday-progress-text').textContent = '正在准备节假日群发任务...';
+
+  try {
+    const res = await api('/api/holiday/send', {
+      method: 'POST',
+      body: {
+        customerIds,
+        templateId: tpl.id,
+        senderId: $('holiday-sender-select')?.value || 'auto',
+        cc: getSelectedCcString('holiday-cc-checks', 'holiday-cc-extra'),
+        subjectOverride: $('holiday-subject-input')?.value || '',
+        bodyOverride: $('holiday-body-input')?.value || '',
+        skipRecentDays: $('holiday-skip-recent')?.checked ? 14 : 0,
+        dryRun: Boolean(dryRun),
+      },
+    });
+    state.holidayBatchId = res.batchId;
+
+    const poll = async () => {
+      if (!state.holidayBatchId) return;
+      const job = await api(`/api/send/batch/${state.holidayBatchId}`);
+      const pct = job.total ? Math.round((job.processed / job.total) * 100) : 100;
+      $('holiday-progress-fill').style.width = `${pct}%`;
+      $('holiday-progress-text').textContent = `状态：${job.status} · 进度 ${job.processed}/${job.total} · 已发 ${job.sent} · 模拟 ${job.simulated} · 跳过 ${job.skipped} · 失败 ${job.failed}`;
+
+      $('holiday-results').innerHTML = (job.results || [])
+        .slice(-20)
+        .map(
+          (r) => `<div style="padding:3px 0;border-bottom:1px solid #f1f5f9;">
+            <strong>${escapeHtml(r.name || '未命名')}</strong> (${escapeHtml(r.country || '')}) -> ${escapeHtml(r.status)} ${escapeHtml(r.reason || r.error || '')}
+          </div>`
+        )
+        .join('');
+
+      if (job.status === 'running' || job.status === 'paused') {
+        setTimeout(() => poll().catch(() => {}), 500);
+      } else {
+        showToast(
+          dryRun
+            ? `🧪 节假日模拟群发完成：模拟 ${job.simulated} 封，跳过 ${job.skipped}`
+            : `🎉 节假日群发完成：成功发送 ${job.sent} 封，跳过 ${job.skipped}，失败 ${job.failed}`,
+          job.failed ? 'error' : 'success'
+        );
+        await Promise.all([loadMeta(), loadHolidayOverview(), loadLogs()]);
+      }
+    };
+    setTimeout(() => poll().catch(() => {}), 300);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function bindHolidayEvents() {
+  $('holiday-refresh-btn')?.addEventListener('click', () => loadHolidayOverview());
+  $('holiday-detect-ai-btn')?.addEventListener('click', async () => {
+    const btn = $('holiday-detect-ai-btn');
+    btn.disabled = true;
+    btn.textContent = '🤖 识别归类中...';
+    try {
+      const res = await api('/api/holiday/detect-ai', { method: 'POST', body: { onlyUnknown: true } });
+      state.holidayOverview = res;
+      populateHolidayCountryDropdowns();
+      renderHolidayCountryPills();
+      renderHolidayCustomerList();
+      showToast(
+        res.aiUsed
+          ? `✨ AI + 规则已完成国家识别（AI 补充归类 ${res.aiUpdated || 0} 位，总已归类 ${res.classifiedCustomers}/${res.totalCustomers}）`
+          : `✅ 规则引擎已完成国家归类（已识别 ${res.classifiedCustomers}/${res.totalCustomers} 位；配置大模型 Key 可用 AI 进一步补全未识别客户）`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🤖 AI / 规则重新归类国家';
+    }
+  });
+
+  $('holiday-filter-q')?.addEventListener('input', () => renderHolidayCustomerList());
+  $('holiday-select-recommended-btn')?.addEventListener('click', selectHolidayRecommendedCustomers);
+  $('holiday-select-visible-btn')?.addEventListener('click', () => {
+    const rows = getFilteredHolidayCustomers();
+    let cnt = 0;
+    for (const c of rows) {
+      if (c.has_email) {
+        state.holidaySelectedIds.add(Number(c.id));
+        cnt += 1;
+      }
+    }
+    renderHolidayCustomerList();
+    showToast(`已勾选当前列表 ${cnt} 位含邮箱客户`);
+  });
+  $('holiday-clear-select-btn')?.addEventListener('click', () => {
+    state.holidaySelectedIds.clear();
+    renderHolidayCustomerList();
+  });
+
+  $('holiday-batch-country-btn')?.addEventListener('click', async () => {
+    const ids = Array.from(state.holidaySelectedIds);
+    const code = $('holiday-batch-country-select')?.value || '';
+    if (!ids.length) {
+      showToast('请先勾选要修改国家的客户', 'error');
+      return;
+    }
+    try {
+      const res = await api('/api/holiday/customers/country-batch', {
+        method: 'POST',
+        body: { customerIds: ids, country_code: code },
+      });
+      state.holidayOverview = res;
+      populateHolidayCountryDropdowns();
+      renderHolidayCountryPills();
+      renderHolidayCustomerList();
+      showToast(`已将 ${res.updated || ids.length} 位客户归类为所选国家`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('holiday-edit-tpl-btn')?.addEventListener('click', () => {
+    const tpl = getActiveHolidayTemplate();
+    if (!tpl) return;
+    state.activeTemplateId = tpl.id;
+    switchTab('templates');
+    showToast(`已定位到模板「${tpl.name}」，可编辑文字或插入签名图片`, 'success');
+  });
+
+  ['holiday-subject-input', 'holiday-body-input'].forEach((id) => {
+    $(id)?.addEventListener('input', () => scheduleHolidayPreview(240));
+  });
+  $('holiday-sender-select')?.addEventListener('change', () => scheduleHolidayPreview(40));
+  $('holiday-preview-customer-select')?.addEventListener('change', () => scheduleHolidayPreview(20));
+  $('holiday-refresh-preview-btn')?.addEventListener('click', () => refreshHolidayPreview());
+
+  $('holiday-add-cc-btn')?.addEventListener('click', async () => {
+    const raw = $('holiday-cc-extra')?.value.trim() || '';
+    const emails = raw
+      .split(/[,;，；\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes('@'));
+    if (!emails.length) {
+      showToast('请先输入有效的抄送邮箱地址', 'error');
+      return;
+    }
+    try {
+      const keptChecked = new Set(
+        Array.from($('holiday-cc-checks')?.querySelectorAll('input[type="checkbox"]:checked') || []).map((cb) => cb.value)
+      );
+      let latestList = state.ccContacts;
+      for (const em of emails) {
+        const res = await api('/api/cc-contacts', {
+          method: 'POST',
+          body: { email: em, name: '', auto_check: true },
+        });
+        latestList = res.ccContacts || latestList;
+        keptChecked.add(res.item?.email || em);
+      }
+      state.ccContacts = latestList;
+      renderCcSelector('holiday-cc-checks', 'holiday-cc-extra', { preserveChecked: keptChecked, clearExtra: true });
+      renderCcContactsList();
+      showToast('已保存到可选抄送对象列表', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  $('holiday-sim-btn')?.addEventListener('click', () => sendHolidayBroadcast(true));
+  $('holiday-send-btn')?.addEventListener('click', () => sendHolidayBroadcast(false));
+
+  $('holiday-pause-btn')?.addEventListener('click', async () => {
+    if (!state.holidayBatchId) return;
+    const isPaused = $('holiday-pause-btn').textContent.includes('继续');
+    await api(`/api/send/batch/${state.holidayBatchId}/control`, {
+      method: 'POST',
+      body: { action: isPaused ? 'resume' : 'pause' },
+    });
+    $('holiday-pause-btn').textContent = isPaused ? '⏸ 暂停' : '▶ 继续';
+  });
+  $('holiday-cancel-btn')?.addEventListener('click', async () => {
+    if (!state.holidayBatchId) return;
+    await api(`/api/send/batch/${state.holidayBatchId}/control`, {
+      method: 'POST',
+      body: { action: 'cancel' },
+    });
+  });
 }
 
 async function bootstrapApp() {

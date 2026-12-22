@@ -852,4 +852,82 @@ label {
   .customer-row { grid-template-columns: 24px 1fr; }
   .split-layout { grid-template-columns: 1fr; }
   .form-grid-2 { grid-template-columns: 1fr; }
+  .holiday-split { grid-template-columns: 1fr !important; }
+}
+
+/* Holiday Broadcast Styles */
+.holiday-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.holiday-tpl-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.holiday-tpl-card:hover { border-color: var(--primary); background: #f8fafc; }
+.holiday-tpl-card.active {
+  border-color: var(--primary);
+  background: #f0fdfa;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
+}
+.country-pill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.country-pill {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s;
+}
+.country-pill:hover { border-color: var(--primary); background: #f8fafc; }
+.country-pill.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.country-pill.recommended {
+  border-color: #0f766e;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.country-pill.recommended.active {
+  background: var(--primary);
+  color: #fff;
+}
+.holiday-split {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.holiday-customer-row {
+  display: grid;
+  grid-template-columns: 26px 1.2fr 1.1fr 165px 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.holiday-customer-row:hover { background: #f8fafc; }
+.holiday-customer-row select {
+  padding: 4px 6px;
+  font-size: 0.8rem;
 }
