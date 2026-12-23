@@ -5,9 +5,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CRMReader, parseMultiValues } from './crm-reader.js';
+import { CRMReader, extractWebsiteDomain, parseMultiValues } from './crm-reader.js';
 import { initOutreachDatabase } from './db.js';
 import { initAnalyzedDatabase } from './analysis-db.js';
+import {
+  buildSocialSearchLinks,
+  classifySocialUrl,
+  discoverSocialAccountsForCustomer,
+  extractDirectSocialContacts,
+  normalizeUrl,
+} from './social-finder.js';
 import {
   analyzeCustomerWithLLM,
   callLlmJson,
@@ -156,6 +163,56 @@ export function createApp({
 
   function hasAnySmtpAvailable(settings) {
     return store.listSenderAccounts({ activeOnly: true }).length > 0 || isSmtpConfigured(settings);
+  }
+
+  function buildUnifiedCustomerFacets(rawCustomers = null) {
+    try {
+      const rows = Array.isArray(rawCustomers) ? rawCustomers : crmReader.listCustomers({ limit: 5000 });
+      const overridesMap = store.getCountryOverridesMap();
+      const analyzedRows = analysisStore.listCustomers({ limit: 5000 });
+      const analysisMap = new Map(analyzedRows.map((a) => [Number(a.customer_id), a]));
+
+      const countryMap = new Map();
+      const companyMap = new Map();
+      const websiteMap = new Map();
+      const creatorMap = new Map();
+      const dateMap = new Map();
+
+      for (const r of rows) {
+        const analysis = analysisMap.get(Number(r.id)) || null;
+        const override = overridesMap.get(Number(r.id)) || null;
+        const cInfo = inferCustomerCountry(r, analysis, override);
+        const cName = cInfo.country_code !== 'UNKNOWN' ? cInfo.country_name : '';
+        if (cName) countryMap.set(cName, (countryMap.get(cName) || 0) + 1);
+
+        const comp = String(r.company || '').trim();
+        if (comp) companyMap.set(comp, (companyMap.get(comp) || 0) + 1);
+
+        const dom = extractWebsiteDomain(r.website || '');
+        if (dom) websiteMap.set(dom, (websiteMap.get(dom) || 0) + 1);
+
+        const creator = String(r.created_by || '').trim();
+        if (creator) creatorMap.set(creator, (creatorMap.get(creator) || 0) + 1);
+
+        const dt = String(r.created_at || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dt)) dateMap.set(dt, (dateMap.get(dt) || 0) + 1);
+      }
+
+      const sortEntries = (map, byDateDesc = false) =>
+        Array.from(map.entries())
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => (byDateDesc ? b.name.localeCompare(a.name) : b.count - a.count || a.name.localeCompare(b.name)));
+
+      return {
+        countries: sortEntries(countryMap),
+        companies: sortEntries(companyMap),
+        websites: sortEntries(websiteMap),
+        creators: sortEntries(creatorMap),
+        dates: sortEntries(dateMap, true),
+      };
+    } catch {
+      return { countries: [], companies: [], websites: [], creators: [], dates: [] };
+    }
   }
 
   function resolveEffectiveMailerConfig({ explicitSenderId = null, analyzedCustomer = null, template = null, settings }) {
@@ -845,9 +902,11 @@ export function createApp({
     const settings = getEffectiveSettings();
     const crmStatus = crmReader.testConnection();
     let categories = { contact_type: [], product: [], untypedCount: 0 };
+    let facets = { countries: [], companies: [], websites: [], creators: [], dates: [] };
     if (crmStatus.ok) {
       try {
         categories = crmReader.listCategories();
+        facets = buildUnifiedCustomerFacets();
       } catch {
         // ignore
       }
@@ -872,6 +931,7 @@ export function createApp({
       analysisStats: analysisStore.getStats(),
       followupStats: store.getFollowupStats(),
       categories,
+      facets,
       countryCatalog: COUNTRY_CATALOG,
       stats: store.getStats(),
       smtpConfigured: hasAnySmtpAvailable(settings),
@@ -902,12 +962,22 @@ export function createApp({
       outreach_status = '',
       assigned_sender_id = '',
       has_email = '',
+      country = '',
+      website = '',
+      company = '',
+      created_by = '',
+      created_date = '',
       limit = 500,
       offset = 0,
     } = req.query;
 
-    res.json({
-      items: analysisStore.listCustomers({
+    const rawCrmCustomers = crmReader.listCustomers({ limit: 5000 });
+    const crmById = new Map(rawCrmCustomers.map((c) => [Number(c.id), c]));
+    const overridesMap = store.getCountryOverridesMap();
+    const socialMap = store.listAllSocialLinksMap();
+
+    let items = analysisStore
+      .listCustomers({
         q,
         market_region,
         intent_level,
@@ -916,8 +986,59 @@ export function createApp({
         has_email,
         limit,
         offset,
-      }),
+      })
+      .map((row) => {
+        const crm = crmById.get(Number(row.customer_id)) || {};
+        const mergedForCountry = { ...crm, ...row, country: crm.country || '' };
+        const override = overridesMap.get(Number(row.customer_id)) || null;
+        const countryInfo = inferCustomerCountry(mergedForCountry, row, override);
+        const savedLinks = socialMap.get(Number(row.customer_id)) || [];
+        const fullCustomer = {
+          ...row,
+          id: row.customer_id,
+          whatsapp: crm.whatsapp || '',
+          telegram_username: crm.telegram_username || '',
+          social_media: crm.social_media || '',
+          website: crm.website || row.website || '',
+        };
+        return {
+          ...row,
+          country_code: countryInfo.country_code,
+          country_name: countryInfo.country_code !== 'UNKNOWN' ? countryInfo.country_name : '',
+          flag: countryInfo.flag,
+          website: fullCustomer.website,
+          website_domain: extractWebsiteDomain(fullCustomer.website || ''),
+          created_by: crm.created_by || '',
+          created_at: crm.created_at || row.analyzed_at || '',
+          whatsapp: crm.whatsapp || '',
+          telegram_username: crm.telegram_username || '',
+          social_media: crm.social_media || '',
+          direct_social: extractDirectSocialContacts(fullCustomer, savedLinks),
+          social_search_links: buildSocialSearchLinks(fullCustomer),
+        };
+      });
+
+    if (country) {
+      items = items.filter((item) => item.country_name === country || item.country_code === country);
+    }
+    if (company) {
+      items = items.filter((item) => String(item.company || '').trim() === company);
+    }
+    if (website) {
+      const dom = extractWebsiteDomain(website) || String(website).trim().toLowerCase();
+      items = items.filter((item) => item.website_domain === dom);
+    }
+    if (created_by) {
+      items = items.filter((item) => String(item.created_by || '').trim() === created_by);
+    }
+    if (created_date) {
+      items = items.filter((item) => String(item.created_at || '').slice(0, 10) === created_date);
+    }
+
+    res.json({
+      items,
       stats: analysisStore.getStats(),
+      facets: buildUnifiedCustomerFacets(rawCrmCustomers),
       runs: analysisStore.listRuns(10),
     });
   });
@@ -1150,27 +1271,42 @@ export function createApp({
         market_region = '',
         intent_level = '',
         sender_id = '',
+        country = '',
+        company = '',
+        website = '',
+        created_by = '',
+        created_date = '',
         limit = 500,
         offset = 0,
       } = req.query;
 
+      const allRawCustomers = crmReader.listCustomers({ limit: 5000 });
       const customers = crmReader.listCustomers({
         q,
         contact_type,
         needed_product,
         tag,
         has_email,
+        company,
+        website,
+        created_by,
+        created_date,
         limit,
         offset,
       });
 
       const templates = store.listTemplates({ activeOnly: true });
       const lastSentMap = store.getLastSentMap();
+      const overridesMap = store.getCountryOverridesMap();
+      const socialMap = store.listAllSocialLinksMap();
       const settings = getEffectiveSettings();
 
       let items = customers.map((c) => {
         const analysis = analysisStore.getCustomer(c.id) || null;
         const merged = analysis ? mergeCustomerWithAnalysis(c) : c;
+        const override = overridesMap.get(Number(c.id)) || null;
+        const countryInfo = inferCustomerCountry(merged, analysis, override);
+        const savedLinks = socialMap.get(Number(c.id)) || [];
 
         let matchedTemplate = null;
         let matchReason = '';
@@ -1193,6 +1329,11 @@ export function createApp({
         const lastSent = lastSentMap.get(c.id) || null;
         return {
           ...c,
+          country_code: countryInfo.country_code,
+          country_name: countryInfo.country_code !== 'UNKNOWN' ? countryInfo.country_name : '',
+          flag: countryInfo.flag,
+          direct_social: extractDirectSocialContacts(c, savedLinks),
+          social_search_links: buildSocialSearchLinks(c),
           analysis,
           matched: matchedTemplate
             ? {
@@ -1228,6 +1369,9 @@ export function createApp({
         };
       });
 
+      if (country) {
+        items = items.filter((item) => item.country_name === country || item.country_code === country || String(item.country || '').trim() === country);
+      }
       if (send_status === 'unsent') {
         items = items.filter((item) => !item.last_sent);
       } else if (send_status === 'sent') {
@@ -1246,6 +1390,7 @@ export function createApp({
       res.json({
         items,
         categories: crmReader.listCategories(),
+        facets: buildUnifiedCustomerFacets(allRawCustomers),
         crmStatus: crmReader.testConnection(),
         analysisStats: analysisStore.getStats(),
       });
@@ -3045,6 +3190,7 @@ export function createApp({
     const overridesMap = store.getCountryOverridesMap();
     const recentHolidayMap = store.getRecentHolidaySendsMap(30, kind);
     const lastSentMap = store.getLastSentMap();
+    const socialMap = store.listAllSocialLinksMap();
 
     const summaryMap = new Map();
     const regionCounts = new Map(REGION_CATALOG.map((r) => [r.code, { ...r, count: 0, emailCount: 0 }]));
@@ -3058,6 +3204,7 @@ export function createApp({
       const hasEmail = Boolean(email && email.includes('@'));
       const recentSends = recentHolidayMap.get(Number(raw.id)) || [];
       const lastOutreach = lastSentMap.get(Number(raw.id)) || null;
+      const savedLinks = socialMap.get(Number(raw.id)) || [];
 
       if (!summaryMap.has(countryInfo.country_code)) {
         summaryMap.set(countryInfo.country_code, {
@@ -3090,6 +3237,12 @@ export function createApp({
         phone: merged.phone || '',
         address: merged.address || '',
         website: merged.website || '',
+        website_domain: extractWebsiteDomain(merged.website || ''),
+        created_by: merged.created_by || '',
+        created_at: merged.created_at || '',
+        whatsapp: merged.whatsapp || '',
+        telegram_username: merged.telegram_username || '',
+        social_media: merged.social_media || '',
         contact_type: merged.contact_type || '',
         needed_product: merged.needed_product || '',
         tags: merged.tags || '',
@@ -3104,6 +3257,8 @@ export function createApp({
         country_source: countryInfo.source,
         country_reason: countryInfo.reason,
         has_email: hasEmail,
+        direct_social: extractDirectSocialContacts(merged, savedLinks),
+        social_search_links: buildSocialSearchLinks(merged),
         recent_holiday_sends: recentSends.slice(0, 5),
         last_outreach_at: lastOutreach?.created_at || '',
       };
@@ -3128,6 +3283,7 @@ export function createApp({
       regionCatalog: REGION_CATALOG,
       countrySummary,
       countryCatalog: COUNTRY_CATALOG,
+      facets: buildUnifiedCustomerFacets(rawCustomers),
       templates: kind === 'event' ? eventTemplates : holidayTemplates,
       holidayTemplates,
       eventTemplates,
@@ -3514,6 +3670,81 @@ ${JSON.stringify(
 
   app.post('/api/holiday/send', requireAuth, (req, res) => handleCampaignBroadcastSend(req, res, 'holiday'));
   app.post('/api/campaign/send', requireAuth, (req, res) => handleCampaignBroadcastSend(req, res, null));
+
+  // --- Social Media Discovery & Quick-Connect APIs ---
+  function buildCustomerSocialPayload(customer) {
+    const savedLinks = store.listCustomerSocialLinks(customer.id);
+    const analysis = analysisStore.getCustomer(customer.id) || null;
+    const override = store.getCountryOverridesMap().get(Number(customer.id)) || null;
+    const countryInfo = inferCustomerCountry(customer, analysis, override);
+    return {
+      customer: {
+        ...customer,
+        country_code: countryInfo.country_code,
+        country_name: countryInfo.country_name,
+        flag: countryInfo.flag,
+      },
+      savedLinks,
+      directContacts: extractDirectSocialContacts(customer, savedLinks),
+      searchLinks: buildSocialSearchLinks(customer),
+    };
+  }
+
+  app.get('/api/customers/:id/social', requireAuth, (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      res.json(buildCustomerSocialPayload(customer));
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/customers/:id/social/discover', requireAuth, async (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const found = await discoverSocialAccountsForCustomer(customer);
+      const base = buildCustomerSocialPayload(customer);
+      res.json({
+        ...base,
+        candidates: found.candidates,
+        notes: found.notes,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/customers/:id/social/save', requireAuth, (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const rawUrl = String(req.body?.url || '').trim();
+      if (!rawUrl) return res.status(400).json({ error: '请输入社交媒体链接地址' });
+      const cleanUrl = normalizeUrl(rawUrl);
+      const detected = classifySocialUrl(cleanUrl);
+      const platform = String(req.body?.platform || detected?.platform || 'social').trim();
+      const label = String(req.body?.label || detected?.label || '已确认社媒账号').trim();
+      const source = String(req.body?.source || 'manual').trim();
+      store.saveCustomerSocialLink(customer.id, { platform, url: cleanUrl, label, source });
+      res.json({ ok: true, ...buildCustomerSocialPayload(customer) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/customers/:id/social/:linkId', requireAuth, (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const ok = store.deleteCustomerSocialLink(req.params.linkId, customer.id);
+      if (!ok) return res.status(404).json({ error: '记录不存在' });
+      res.json({ ok: true, ...buildCustomerSocialPayload(customer) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
 
   // SPA fallback
   app.get('*', (req, res) => {

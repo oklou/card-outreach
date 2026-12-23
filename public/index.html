@@ -176,6 +176,24 @@
                 <option value="">全部指定发件邮箱</option>
               </select>
             </div>
+            <div class="filter-grid" style="margin-top:8px;grid-template-columns:repeat(5, 1fr) auto;">
+              <select id="an-filter-country">
+                <option value="">全部国家</option>
+              </select>
+              <select id="an-filter-website">
+                <option value="">全部网站</option>
+              </select>
+              <select id="an-filter-company">
+                <option value="">全部公司</option>
+              </select>
+              <select id="an-filter-created-by">
+                <option value="">全部添加人</option>
+              </select>
+              <select id="an-filter-created-date">
+                <option value="">全部添加日期</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-outline hidden" id="an-reset-filters-btn">重置筛选</button>
+            </div>
           </div>
 
           <div id="analysis-list" class="analysis-list"></div>
@@ -238,6 +256,24 @@
                 <option value="true">仅看有邮箱</option>
                 <option value="false">缺少邮箱</option>
               </select>
+            </div>
+            <div class="filter-grid" style="margin-top:8px;grid-template-columns:repeat(5, 1fr) auto;">
+              <select id="filter-country">
+                <option value="">全部国家</option>
+              </select>
+              <select id="filter-website">
+                <option value="">全部网站</option>
+              </select>
+              <select id="filter-company">
+                <option value="">全部公司</option>
+              </select>
+              <select id="filter-created-by">
+                <option value="">全部添加人</option>
+              </select>
+              <select id="filter-created-date">
+                <option value="">全部添加日期</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-outline hidden" id="outreach-reset-filters-btn">重置筛选</button>
             </div>
             <div class="select-bar">
               <label class="checkbox-inline">
@@ -952,6 +988,22 @@
                 </div>
               </div>
 
+              <div class="filter-grid" style="grid-template-columns:repeat(4, 1fr) auto;margin-bottom:8px;">
+                <select id="holiday-filter-website">
+                  <option value="">全部网站</option>
+                </select>
+                <select id="holiday-filter-company">
+                  <option value="">全部公司</option>
+                </select>
+                <select id="holiday-filter-created-by">
+                  <option value="">全部添加人</option>
+                </select>
+                <select id="holiday-filter-created-date">
+                  <option value="">全部添加日期</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-outline hidden" id="holiday-reset-filters-btn">重置</button>
+              </div>
+
               <div class="inline-input" style="margin-bottom:10px;background:#f8fafc;padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
                 <span class="small bold" style="white-space:nowrap;">批量修改勾选客户国家：</span>
                 <select id="holiday-batch-country-select" style="width:auto;min-width:170px;padding:4px 8px;font-size:0.84rem;"></select>
@@ -1450,7 +1502,56 @@
     </div>
   </div>
 
+  <!-- Social Media Discovery & Quick-Connect Modal -->
+  <div class="modal-backdrop hidden" id="social-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="social-modal-title">🔗 社交媒体账号检索与快速加好友</h3>
+          <div class="muted small" id="social-modal-sub"></div>
+        </div>
+        <button class="btn-icon" id="close-social-modal-btn">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="match-banner" id="social-customer-banner"></div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <strong>✅ 已确认 / 直达加好友入口（点击即跳转确认或加好友）</strong>
+          </div>
+          <div id="social-direct-list" class="form-stack" style="gap:6px;"></div>
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <strong>🔎 按客户姓名 / 公司 / 网站精确搜索社交媒体</strong>
+            <button type="button" class="btn btn-sm btn-primary" id="social-discover-btn">🪄 自动从官网/全网提取社媒链接</button>
+          </div>
+          <div id="social-search-list" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </div>
+
+        <div id="social-discovered-box" class="hidden" style="background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px;">
+          <div class="bold small" style="margin-bottom:6px;">🌐 自动提取到的候选社媒链接（请点开核对后保存）</div>
+          <div id="social-discover-notes" class="muted small" style="margin-bottom:6px;"></div>
+          <div id="social-candidates-list" class="form-stack" style="gap:6px;"></div>
+        </div>
+
+        <form id="social-save-form" class="form-stack" style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px;gap:8px;">
+          <div class="small bold">💾 确认后保存客户社媒主页链接（方便日后一键打开联系）</div>
+          <div class="inline-input">
+            <input type="text" id="social-manual-url" placeholder="粘贴确认后的 LinkedIn / Facebook / Instagram / WhatsApp 链接..." required />
+            <input type="text" id="social-manual-label" style="max-width:160px;" placeholder="备注（如 老板领英）" />
+            <button type="submit" class="btn btn-sm btn-primary">保存链接</button>
+          </div>
+        </form>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" id="social-modal-done-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-container" id="toast-container"></div>
-  <script src="/app.js?v=20261129"></script>
+  <script src="/app.js?v=20261223"></script>
 </body>
 </html>

@@ -722,6 +722,18 @@ export function initOutreachDatabase(dbPath) {
       updated_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
+    CREATE TABLE IF NOT EXISTS customer_social_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL,
+      platform TEXT DEFAULT 'social',
+      url TEXT NOT NULL,
+      label TEXT DEFAULT '',
+      source TEXT DEFAULT 'manual',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(customer_id, url)
+    );
+    CREATE INDEX IF NOT EXISTS idx_social_links_customer ON customer_social_links(customer_id);
+
     CREATE TABLE IF NOT EXISTS attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       original_name TEXT NOT NULL,
@@ -2432,5 +2444,49 @@ export class OutreachStore {
       map.get(cid).push(r);
     }
     return map;
+  }
+
+  // --- Confirmed Social Media Links per Customer ---
+  listCustomerSocialLinks(customerId) {
+    return this.db
+      .prepare('SELECT * FROM customer_social_links WHERE customer_id = ? ORDER BY id DESC')
+      .all(Number(customerId));
+  }
+
+  listAllSocialLinksMap() {
+    const rows = this.db.prepare('SELECT * FROM customer_social_links ORDER BY id DESC').all();
+    const map = new Map();
+    for (const r of rows) {
+      const cid = Number(r.customer_id);
+      if (!map.has(cid)) map.set(cid, []);
+      map.get(cid).push(r);
+    }
+    return map;
+  }
+
+  saveCustomerSocialLink(customerId, { platform = 'social', url, label = '', source = 'manual' } = {}) {
+    const cid = Number(customerId);
+    const cleanUrl = String(url || '').trim();
+    if (!cid || !cleanUrl) throw new Error('无效的客户 ID 或链接地址');
+    this.db
+      .prepare(`
+        INSERT INTO customer_social_links (customer_id, platform, url, label, source)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(customer_id, url) DO UPDATE SET
+          platform = excluded.platform,
+          label = COALESCE(NULLIF(excluded.label, ''), customer_social_links.label),
+          source = excluded.source
+      `)
+      .run(cid, String(platform || 'social').trim(), cleanUrl, String(label || '').trim(), String(source || 'manual').trim());
+    return this.listCustomerSocialLinks(cid);
+  }
+
+  deleteCustomerSocialLink(linkId, customerId = null) {
+    const id = Number(linkId);
+    if (!id) return false;
+    const info = customerId
+      ? this.db.prepare('DELETE FROM customer_social_links WHERE id = ? AND customer_id = ?').run(id, Number(customerId))
+      : this.db.prepare('DELETE FROM customer_social_links WHERE id = ?').run(id);
+    return info.changes > 0;
   }
 }

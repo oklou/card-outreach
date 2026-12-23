@@ -32,6 +32,8 @@ const state = {
     event: { activeTplId: null, regionFilter: 'ALL', countryFilter: 'ALL', selectedIds: new Set(), batchId: null },
   },
   holidayPreviewTimer: null,
+  activeSocialCustomerId: null,
+  facets: { countries: [], companies: [], websites: [], creators: [], dates: [] },
 };
 
 function isImageMime(mime = '', filename = '') {
@@ -278,7 +280,71 @@ async function loadMeta() {
   $('nav-followup-count').textContent = fuStats.due > 0 ? `${fuStats.due}到期` : fuStats.active || 0;
 
   populateCategorySelects(meta.categories);
+  if (meta.facets) populateFacetSelects(meta.facets);
   populateSenderSelects();
+}
+
+function fillSelectFacet(el, defaultLabel, items = []) {
+  if (!el) return;
+  const prev = el.value;
+  el.innerHTML = [
+    `<option value="">${defaultLabel}</option>`,
+    ...items.map((o) => `<option value="${escapeHtml(o.name)}">${escapeHtml(o.name)} (${o.count})</option>`),
+  ].join('');
+  if (prev && Array.from(el.options).some((opt) => opt.value === prev)) {
+    el.value = prev;
+  } else {
+    el.value = '';
+  }
+}
+
+function populateFacetSelects(facets = {}) {
+  state.facets = facets || state.facets;
+  const { countries = [], companies = [], websites = [], creators = [], dates = [] } = state.facets || {};
+
+  fillSelectFacet($('an-filter-country'), '全部国家', countries);
+  fillSelectFacet($('an-filter-website'), '全部网站', websites);
+  fillSelectFacet($('an-filter-company'), '全部公司', companies);
+  fillSelectFacet($('an-filter-created-by'), '全部添加人', creators);
+  fillSelectFacet($('an-filter-created-date'), '全部添加日期', dates);
+
+  fillSelectFacet($('filter-country'), '全部国家', countries);
+  fillSelectFacet($('filter-website'), '全部网站', websites);
+  fillSelectFacet($('filter-company'), '全部公司', companies);
+  fillSelectFacet($('filter-created-by'), '全部添加人', creators);
+  fillSelectFacet($('filter-created-date'), '全部添加日期', dates);
+
+  fillSelectFacet($('holiday-filter-website'), '全部网站', websites);
+  fillSelectFacet($('holiday-filter-company'), '全部公司', companies);
+  fillSelectFacet($('holiday-filter-created-by'), '全部添加人', creators);
+  fillSelectFacet($('holiday-filter-created-date'), '全部添加日期', dates);
+
+  updateResetFilterButtons();
+}
+
+function updateResetFilterButtons() {
+  const anActive = ['an-filter-q', 'an-filter-region', 'an-filter-intent', 'an-filter-status', 'an-filter-sender', 'an-filter-country', 'an-filter-website', 'an-filter-company', 'an-filter-created-by', 'an-filter-created-date']
+    .some((id) => Boolean($(id)?.value));
+  $('an-reset-filters-btn')?.classList.toggle('hidden', !anActive);
+
+  const outActive = ['filter-q', 'filter-contact-type', 'filter-product', 'filter-region', 'filter-intent', 'filter-sender', 'filter-email', 'filter-send-status', 'filter-country', 'filter-website', 'filter-company', 'filter-created-by', 'filter-created-date']
+    .some((id) => Boolean($(id)?.value));
+  $('outreach-reset-filters-btn')?.classList.toggle('hidden', !outActive);
+
+  const holActive = ['holiday-filter-q', 'holiday-filter-website', 'holiday-filter-company', 'holiday-filter-created-by', 'holiday-filter-created-date']
+    .some((id) => Boolean($(id)?.value));
+  $('holiday-reset-filters-btn')?.classList.toggle('hidden', !holActive);
+}
+
+function renderInlineSocialBadges(directList = [], customerId) {
+  const socialOnly = (directList || []).filter((s) => s.platform !== 'website').slice(0, 3);
+  const pills = socialOnly
+    .map(
+      (s) =>
+        `<a class="tag sent" href="${escapeHtml(s.url)}" target="_blank" rel="noopener" style="text-decoration:none;" title="${escapeHtml(s.label)}">${s.icon || '🔗'} ${escapeHtml(s.platform === 'whatsapp' ? 'WhatsApp' : s.platform === 'telegram' ? 'TG' : s.label)}</a>`
+    )
+    .join('');
+  return `${pills} <button type="button" class="btn btn-sm btn-outline open-social-btn" data-id="${customerId}" style="padding:2px 8px;font-size:0.75rem;">🔗 搜社媒/加好友</button>`;
 }
 
 function populateCategorySelects(categories = { contact_type: [], product: [], untypedCount: 0 }) {
@@ -391,16 +457,28 @@ async function loadAnalysis() {
   const intent = $('an-filter-intent').value;
   const status = $('an-filter-status').value;
   const senderId = $('an-filter-sender').value;
+  const country = $('an-filter-country')?.value || '';
+  const website = $('an-filter-website')?.value || '';
+  const company = $('an-filter-company')?.value || '';
+  const createdBy = $('an-filter-created-by')?.value || '';
+  const createdDate = $('an-filter-created-date')?.value || '';
 
   if (q) params.set('q', q);
   if (region) params.set('market_region', region);
   if (intent) params.set('intent_level', intent);
   if (status) params.set('outreach_status', status);
   if (senderId) params.set('assigned_sender_id', senderId);
+  if (country) params.set('country', country);
+  if (website) params.set('website', website);
+  if (company) params.set('company', company);
+  if (createdBy) params.set('created_by', createdBy);
+  if (createdDate) params.set('created_date', createdDate);
 
   try {
     const data = await api(`/api/analysis?${params.toString()}`);
     state.analysisItems = data.items || [];
+    if (data.facets) populateFacetSelects(data.facets);
+    updateResetFilterButtons();
     const st = data.stats || {};
     $('nav-analysis-count').textContent = st.total || 0;
     $('an-stat-total').textContent = st.total || 0;
@@ -455,6 +533,7 @@ function renderAnalysisList() {
             <div class="btn-row">
               <button class="btn btn-sm btn-outline an-reanalyze-btn" data-id="${item.customer_id}">✨ 重新分析</button>
               <button class="btn btn-sm btn-outline an-edit-btn" data-id="${item.customer_id}">✏️ 编辑安排</button>
+              <button class="btn btn-sm btn-outline open-social-btn" data-id="${item.customer_id}">🔗 搜社媒/加好友</button>
               <button class="btn btn-sm btn-primary an-send-btn" data-id="${item.customer_id}">✉️ 预览并发送</button>
             </div>
           </div>
@@ -463,10 +542,12 @@ function renderAnalysisList() {
             <div class="analysis-panel">
               <div class="bold" style="margin-bottom:4px;">📇 CRM 原始资料 & 备注</div>
               <div><strong>公司/职位：</strong>${escapeHtml([item.company, item.title].filter(Boolean).join(' · ') || '无')}</div>
+              <div><strong>国家/网站：</strong>${escapeHtml([item.country_name ? `${item.flag || ''} ${item.country_name}`.trim() : '', item.website_domain || item.website].filter(Boolean).join(' · ') || '无')}</div>
               <div><strong>邮箱：</strong>${escapeHtml(item.email || '无')}</div>
               <div><strong>CRM 产品：</strong>${escapeHtml(item.needed_product || '未填写')}</div>
-              <div><strong>地址：</strong>${escapeHtml(item.address || '无')}</div>
+              <div><strong>添加人/日期：</strong>${escapeHtml([item.created_by, String(item.created_at || '').slice(0, 10)].filter(Boolean).join(' · ') || '无')}</div>
               <div style="margin-top:4px;"><strong>备注：</strong>${escapeHtml(item.notes || '（CRM 中暂无备注）')}</div>
+              <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">${renderInlineSocialBadges(item.direct_social, item.customer_id)}</div>
             </div>
 
             <div class="analysis-panel">
@@ -514,6 +595,10 @@ function renderAnalysisList() {
 
   list.querySelectorAll('.an-send-btn').forEach((btn) => {
     btn.addEventListener('click', () => openComposeModal(Number(btn.dataset.id)));
+  });
+
+  list.querySelectorAll('.open-social-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
   });
 }
 
@@ -579,6 +664,11 @@ async function loadCustomers() {
   const senderId = $('filter-sender').value;
   const email = $('filter-email').value;
   const sendStatus = $('filter-send-status').value;
+  const country = $('filter-country')?.value || '';
+  const website = $('filter-website')?.value || '';
+  const company = $('filter-company')?.value || '';
+  const createdBy = $('filter-created-by')?.value || '';
+  const createdDate = $('filter-created-date')?.value || '';
 
   if (q) params.set('q', q);
   if (ct) params.set('contact_type', ct);
@@ -588,10 +678,17 @@ async function loadCustomers() {
   if (senderId) params.set('sender_id', senderId);
   if (email) params.set('has_email', email);
   if (sendStatus) params.set('send_status', sendStatus);
+  if (country) params.set('country', country);
+  if (website) params.set('website', website);
+  if (company) params.set('company', company);
+  if (createdBy) params.set('created_by', createdBy);
+  if (createdDate) params.set('created_date', createdDate);
 
   try {
     const data = await api(`/api/customers?${params.toString()}`);
     state.customers = data.items || [];
+    if (data.facets) populateFacetSelects(data.facets);
+    updateResetFilterButtons();
     $('nav-cust-count').textContent = state.customers.length;
     $('customer-summary-text').textContent = `当前筛选共 ${state.customers.length} 位客户`;
     renderCustomers();
@@ -662,19 +759,28 @@ function renderCustomers() {
               ${lastSentBadge}
             </div>
             <div class="cust-sub">
-              ${escapeHtml([c.company, c.title].filter(Boolean).join(' · ') || '暂无公司/职位')}
+              ${escapeHtml([c.company, c.title, c.country_name ? `${c.flag || ''} ${c.country_name}`.trim() : ''].filter(Boolean).join(' · ') || '暂无公司/职位')}
+            </div>
+            <div class="cust-sub" style="display:flex;gap:8px;flex-wrap:wrap;">
+              ${c.website_domain ? `<span>🌐 ${escapeHtml(c.website_domain)}</span>` : ''}
+              ${c.created_by ? `<span>👤 ${escapeHtml(c.created_by)}</span>` : ''}
+              ${c.created_at ? `<span>📅 ${escapeHtml(String(c.created_at).slice(0, 10))}</span>` : ''}
             </div>
             ${analysis?.ai_summary ? `<div class="cust-sub" style="color:#0f766e;">${escapeHtml(analysis.ai_summary)}</div>` : ''}
             <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">${prodTags}</div>
+            <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">${renderInlineSocialBadges(c.direct_social, c.id)}</div>
           </div>
           <div>
             <div class="small bold">${hasEmail ? escapeHtml(c.email) : '<span style="color:#dc2626">缺少邮箱地址</span>'}</div>
             <div class="cust-sub">${escapeHtml(c.phone || '')}</div>
           </div>
           <div>${matchHtml}</div>
-          <div class="btn-row">
+          <div class="btn-row" style="flex-direction:column;align-items:stretch;">
             <button class="btn btn-sm btn-primary preview-send-btn" data-id="${c.id}">
               ✉️ 预览并发送
+            </button>
+            <button class="btn btn-sm btn-outline open-social-btn" data-id="${c.id}">
+              🔗 搜社媒/加好友
             </button>
           </div>
         </div>
@@ -693,6 +799,10 @@ function renderCustomers() {
 
   container.querySelectorAll('.preview-send-btn').forEach((btn) => {
     btn.addEventListener('click', () => openComposeModal(Number(btn.dataset.id)));
+  });
+
+  container.querySelectorAll('.open-social-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
   });
 
   updateSelectionUI();
@@ -2165,8 +2275,25 @@ function bindEvents() {
   // Analysis tab events
   $('sync-analysis-btn').addEventListener('click', () => runSyncAnalysis(false));
   $('sync-force-btn').addEventListener('click', () => runSyncAnalysis(true));
-  ['an-filter-q', 'an-filter-region', 'an-filter-intent', 'an-filter-status', 'an-filter-sender'].forEach((id) => {
-    $(id).addEventListener(id === 'an-filter-q' ? 'input' : 'change', loadAnalysis);
+  [
+    'an-filter-q',
+    'an-filter-region',
+    'an-filter-intent',
+    'an-filter-status',
+    'an-filter-sender',
+    'an-filter-country',
+    'an-filter-website',
+    'an-filter-company',
+    'an-filter-created-by',
+    'an-filter-created-date',
+  ].forEach((id) => {
+    $(id)?.addEventListener(id === 'an-filter-q' ? 'input' : 'change', loadAnalysis);
+  });
+  $('an-reset-filters-btn')?.addEventListener('click', () => {
+    ['an-filter-q', 'an-filter-region', 'an-filter-intent', 'an-filter-status', 'an-filter-sender', 'an-filter-country', 'an-filter-website', 'an-filter-company', 'an-filter-created-by', 'an-filter-created-date'].forEach((id) => {
+      if ($(id)) $(id).value = '';
+    });
+    loadAnalysis();
   });
 
   $('close-an-edit-btn').addEventListener('click', () => $('analysis-edit-modal').classList.add('hidden'));
@@ -2212,8 +2339,19 @@ function bindEvents() {
     'filter-sender',
     'filter-email',
     'filter-send-status',
+    'filter-country',
+    'filter-website',
+    'filter-company',
+    'filter-created-by',
+    'filter-created-date',
   ].forEach((id) => {
-    $(id).addEventListener(id === 'filter-q' ? 'input' : 'change', loadCustomers);
+    $(id)?.addEventListener(id === 'filter-q' ? 'input' : 'change', loadCustomers);
+  });
+  $('outreach-reset-filters-btn')?.addEventListener('click', () => {
+    ['filter-q', 'filter-contact-type', 'filter-product', 'filter-region', 'filter-intent', 'filter-sender', 'filter-email', 'filter-send-status', 'filter-country', 'filter-website', 'filter-company', 'filter-created-by', 'filter-created-date'].forEach((id) => {
+      if ($(id)) $(id).value = '';
+    });
+    loadCustomers();
   });
 
   $('select-all-cb').addEventListener('change', (e) => {
@@ -3726,6 +3864,11 @@ function getFilteredHolidayCustomers() {
   if (!ov) return [];
   const bucket = getCampaignBucket();
   const q = String($('holiday-filter-q')?.value || '').trim().toLowerCase();
+  const fWeb = String($('holiday-filter-website')?.value || '').trim().toLowerCase();
+  const fComp = String($('holiday-filter-company')?.value || '').trim();
+  const fCreator = String($('holiday-filter-created-by')?.value || '').trim();
+  const fDate = String($('holiday-filter-created-date')?.value || '').trim();
+
   return (ov.customers || []).filter((c) => {
     if (bucket.regionFilter !== 'ALL' && c.region_group !== bucket.regionFilter) {
       return false;
@@ -3733,8 +3876,20 @@ function getFilteredHolidayCustomers() {
     if (bucket.countryFilter !== 'ALL' && c.country_code !== bucket.countryFilter) {
       return false;
     }
+    if (fWeb && String(c.website_domain || '').toLowerCase() !== fWeb) {
+      return false;
+    }
+    if (fComp && String(c.company || '').trim() !== fComp) {
+      return false;
+    }
+    if (fCreator && String(c.created_by || '').trim() !== fCreator) {
+      return false;
+    }
+    if (fDate && String(c.created_at || '').slice(0, 10) !== fDate) {
+      return false;
+    }
     if (q) {
-      const hay = `${c.name} ${c.company} ${c.email} ${c.address} ${c.country_name} ${c.country_code} ${c.notes}`.toLowerCase();
+      const hay = `${c.name} ${c.company} ${c.email} ${c.address} ${c.country_name} ${c.country_code} ${c.website_domain || ''} ${c.created_by || ''} ${c.notes}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -3779,7 +3934,10 @@ function renderHolidayCustomerList() {
           </div>
           <div style="word-break:break-all;">
             ${c.has_email ? escapeHtml(c.email) : '<span class="tag fail">无邮箱</span>'}
-            ${c.last_outreach_at ? `<div class="muted" style="font-size:0.72rem;">已发过开发信（仍可发此邮件）</div>` : ''}
+            <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+              ${c.last_outreach_at ? `<span class="muted" style="font-size:0.72rem;">已发开发信</span>` : ''}
+              <button type="button" class="btn btn-sm btn-outline open-social-btn" data-id="${c.id}" style="padding:1px 6px;font-size:0.72rem;">🔗 搜社媒</button>
+            </div>
           </div>
           <div>
             <select class="hol-country-select" data-id="${c.id}" title="${escapeHtml(c.country_reason || '')}">
@@ -3831,6 +3989,10 @@ function renderHolidayCustomerList() {
         showToast(err.message, 'error');
       }
     });
+  });
+
+  box.querySelectorAll('.open-social-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
   });
 
   updateHolidaySelectedCounters();
@@ -3915,6 +4077,7 @@ async function loadHolidayOverview(campaignType = null) {
   try {
     const data = await api(`/api/campaign/overview?type=${kind}`);
     state.holidayOverview = data;
+    if (data.facets) populateFacetSelects(data.facets);
     populateHolidayCountryDropdowns();
     renderHolidayTemplateCards();
     const activeTpl = getActiveHolidayTemplate();
@@ -4032,7 +4195,19 @@ function bindHolidayEvents() {
     }
   });
 
-  $('holiday-filter-q')?.addEventListener('input', () => renderHolidayCustomerList());
+  ['holiday-filter-q', 'holiday-filter-website', 'holiday-filter-company', 'holiday-filter-created-by', 'holiday-filter-created-date'].forEach((id) => {
+    $(id)?.addEventListener(id === 'holiday-filter-q' ? 'input' : 'change', () => {
+      updateResetFilterButtons();
+      renderHolidayCustomerList();
+    });
+  });
+  $('holiday-reset-filters-btn')?.addEventListener('click', () => {
+    ['holiday-filter-q', 'holiday-filter-website', 'holiday-filter-company', 'holiday-filter-created-by', 'holiday-filter-created-date'].forEach((id) => {
+      if ($(id)) $(id).value = '';
+    });
+    updateResetFilterButtons();
+    renderHolidayCustomerList();
+  });
   $('holiday-select-recommended-btn')?.addEventListener('click', selectHolidayRecommendedCustomers);
   $('holiday-select-visible-btn')?.addEventListener('click', () => {
     const bucket = getCampaignBucket();
@@ -4273,6 +4448,175 @@ function bindHolidayEvents() {
       method: 'POST',
       body: { action: 'cancel' },
     });
+  });
+
+  bindSocialModalEvents();
+}
+
+// --- SOCIAL MEDIA DISCOVERY & QUICK-CONNECT MODAL ---
+function renderSocialModalState(payload) {
+  const c = payload.customer || {};
+  $('social-modal-title').textContent = `🔗 ${c.name || '客户'} · 社交媒体搜索与加好友`;
+  $('social-modal-sub').textContent = [c.company, c.title, c.country_name ? `${c.flag || ''} ${c.country_name}` : ''].filter(Boolean).join(' · ');
+  $('social-customer-banner').innerHTML = `
+    <strong>姓名/公司：</strong>${escapeHtml(c.name || '未知')} ${c.company ? `· ${escapeHtml(c.company)}` : ''}<br/>
+    <strong>邮箱/电话/网站：</strong>${escapeHtml([c.email, c.phone, c.website].filter(Boolean).join(' | ') || '暂无')}
+  `;
+
+  const directList = $('social-direct-list');
+  const direct = payload.directContacts || [];
+  const savedIdsByUrl = new Map((payload.savedLinks || []).map((s) => [s.url, s.id]));
+  if (!direct.length) {
+    directList.innerHTML = '<div class="muted small">暂未记录直达社媒链接，可点击下方按钮搜索并在找到后保存。</div>';
+  } else {
+    directList.innerHTML = direct
+      .map((item) => {
+        const savedId = item.id || savedIdsByUrl.get(item.url);
+        return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:#fff;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1;">
+            <span class="bold">${item.icon || '🔗'} ${escapeHtml(item.label || item.platform)}</span>
+            <span class="tag ${item.verified ? 'sent' : ''}" style="margin-left:6px;">${item.verified ? '已确认/CRM登记' : '按电话推测'}</span>
+            <div class="muted small" style="word-break:break-all;">${escapeHtml(item.url)}</div>
+          </div>
+          <div class="btn-row">
+            <a class="btn btn-sm btn-primary" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">↗️ 打开加好友</a>
+            ${savedId ? `<button type="button" class="btn btn-sm btn-danger del-social-btn" data-link-id="${savedId}">删除</button>` : ''}
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    directList.querySelectorAll('.del-social-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          const res = await api(`/api/customers/${state.activeSocialCustomerId}/social/${btn.dataset.linkId}`, {
+            method: 'DELETE',
+          });
+          renderSocialModalState(res);
+          await Promise.all([loadAnalysis(), loadCustomers()]);
+          showToast('已移除保存的社媒链接');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+  }
+
+  const searchList = $('social-search-list');
+  const searches = payload.searchLinks || [];
+  searchList.innerHTML = searches.length
+    ? searches
+        .map(
+          (s) =>
+            `<a class="btn btn-sm btn-outline" href="${escapeHtml(s.url)}" target="_blank" rel="noopener" title="${escapeHtml(s.query || '')}">${s.icon || '🔎'} ${escapeHtml(s.title)} ↗</a>`
+        )
+        .join('')
+    : '<span class="muted small">该客户缺少姓名、公司、域名与邮箱线索，请先补充基本信息后再搜索</span>';
+}
+
+async function openSocialModal(customerId) {
+  state.activeSocialCustomerId = Number(customerId);
+  $('social-discovered-box')?.classList.add('hidden');
+  $('social-candidates-list').innerHTML = '';
+  $('social-discover-notes').textContent = '';
+  if ($('social-manual-url')) $('social-manual-url').value = '';
+  if ($('social-manual-label')) $('social-manual-label').value = '';
+  $('social-modal')?.classList.remove('hidden');
+
+  try {
+    const res = await api(`/api/customers/${customerId}/social`);
+    renderSocialModalState(res);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function bindSocialModalEvents() {
+  $('close-social-modal-btn')?.addEventListener('click', () => $('social-modal')?.classList.add('hidden'));
+  $('social-modal-done-btn')?.addEventListener('click', () => $('social-modal')?.classList.add('hidden'));
+
+  $('social-discover-btn')?.addEventListener('click', async () => {
+    const cid = state.activeSocialCustomerId;
+    if (!cid) return;
+    const btn = $('social-discover-btn');
+    btn.disabled = true;
+    btn.textContent = '🪄 检索中...';
+    try {
+      const res = await api(`/api/customers/${cid}/social/discover`, { method: 'POST', body: {} });
+      renderSocialModalState(res);
+      $('social-discovered-box')?.classList.remove('hidden');
+      $('social-discover-notes').textContent = (res.notes || []).join('；');
+      const candList = $('social-candidates-list');
+      const cands = res.candidates || [];
+      if (!cands.length) {
+        candList.innerHTML = '<div class="muted small">未在官网首页或公开结果直接抓取到链接，请直接点击上方平台按钮精确搜索后粘贴保存。</div>';
+      } else {
+        candList.innerHTML = cands
+          .map(
+            (cand) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid #99f6e4;border-radius:8px;background:#fff;flex-wrap:wrap;">
+              <div style="min-width:0;flex:1;">
+                <span class="bold">${cand.icon || '🔗'} ${escapeHtml(cand.label || cand.platform)}</span>
+                <span class="tag" style="margin-left:6px;">${cand.source === 'website_scrape' ? '官网提取' : '网页检索'}</span>
+                <div class="muted small" style="word-break:break-all;">${escapeHtml(cand.url)}</div>
+              </div>
+              <div class="btn-row">
+                <a class="btn btn-sm btn-outline" href="${escapeHtml(cand.url)}" target="_blank" rel="noopener">↗️ 打开核对</a>
+                <button type="button" class="btn btn-sm btn-primary save-cand-social-btn" data-url="${escapeHtml(cand.url)}" data-platform="${escapeHtml(cand.platform || '')}" data-label="${escapeHtml(cand.label || '')}" data-source="${escapeHtml(cand.source || 'discover')}">✅ 确认并保存</button>
+              </div>
+            </div>`
+          )
+          .join('');
+        candList.querySelectorAll('.save-cand-social-btn').forEach((sBtn) => {
+          sBtn.addEventListener('click', async () => {
+            try {
+              const saved = await api(`/api/customers/${cid}/social/save`, {
+                method: 'POST',
+                body: {
+                  url: sBtn.dataset.url,
+                  platform: sBtn.dataset.platform,
+                  label: sBtn.dataset.label,
+                  source: sBtn.dataset.source,
+                },
+              });
+              renderSocialModalState(saved);
+              await Promise.all([loadAnalysis(), loadCustomers()]);
+              showToast('已确认并保存该社交媒体账号', 'success');
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+        });
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🪄 自动从官网/全网提取社媒链接';
+    }
+  });
+
+  $('social-save-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cid = state.activeSocialCustomerId;
+    if (!cid) return;
+    const url = $('social-manual-url')?.value.trim() || '';
+    const label = $('social-manual-label')?.value.trim() || '';
+    if (!url) return;
+    try {
+      const res = await api(`/api/customers/${cid}/social/save`, {
+        method: 'POST',
+        body: { url, label, source: 'manual' },
+      });
+      $('social-manual-url').value = '';
+      $('social-manual-label').value = '';
+      renderSocialModalState(res);
+      await Promise.all([loadAnalysis(), loadCustomers()]);
+      showToast('已保存已确认的社交媒体主页链接', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 }
 

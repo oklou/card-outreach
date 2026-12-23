@@ -80,12 +80,31 @@ export function getCountryMeta(code = 'UNKNOWN', fallbackName = '') {
   return { ...unk, regionGroup: 'UNKNOWN' };
 }
 
+const COUNTRY_ALIASES = new Map([
+  ['中国', 'CN'],
+  ['香港', 'HK'],
+  ['台湾', 'TW'],
+  ['沙特', 'SA'],
+  ['usa', 'US'],
+  ['u.s.a.', 'US'],
+  ['u.s.', 'US'],
+  ['uk', 'GB'],
+  ['england', 'GB'],
+  ['britain', 'GB'],
+  ['holland', 'NL'],
+  ['south korea', 'KR'],
+]);
+
 export function findCountryByNameOrCode(val = '') {
   const raw = String(val || '').trim();
   if (!raw) return null;
   const upper = raw.toUpperCase();
   if (COUNTRY_BY_CODE.has(upper)) return COUNTRY_BY_CODE.get(upper);
   const lower = raw.toLowerCase();
+  const aliasCode = COUNTRY_ALIASES.get(lower);
+  if (aliasCode && COUNTRY_BY_CODE.has(aliasCode)) {
+    return COUNTRY_BY_CODE.get(aliasCode);
+  }
   for (const c of COUNTRY_CATALOG) {
     if (c.name.toLowerCase() === lower || c.en.toLowerCase() === lower) {
       return c;
@@ -306,6 +325,15 @@ export function inferCustomerCountry(customer = {}, analysis = null, override = 
   if (override && override.country_code) {
     const meta = getCountryMeta(override.country_code, override.country_name);
     return buildCountryResult(meta, 'manual', '手动指定国家');
+  }
+
+  const crmCountry = String(customer.country || '').trim();
+  if (crmCountry) {
+    const matched = findCountryByNameOrCode(crmCountry);
+    if (matched) {
+      return buildCountryResult(getCountryMeta(matched.code), 'crm', `CRM 已识别国家 (${crmCountry})`);
+    }
+    return buildCountryResult(getCountryMeta('', crmCountry), 'crm', `CRM 国家字段 (${crmCountry})`);
   }
 
   const address = String(customer.address || '').trim();

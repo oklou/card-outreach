@@ -10,6 +10,11 @@ import { matchTemplateForCustomer, renderTemplate } from '../src/matcher.js';
 import { initOutreachDatabase } from '../src/db.js';
 import { parseEmlBuffer } from '../src/eml-parser.js';
 import { inferCustomerCountry } from '../src/country-classifier.js';
+import {
+  buildSocialSearchLinks,
+  discoverSocialAccountsForCustomer,
+  extractSocialUrlsFromHtml,
+} from '../src/social-finder.js';
 
 function createMockCrmDb(dbPath) {
   const db = new Database(dbPath);
@@ -1291,6 +1296,78 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     assert.match(evSent.subject, /ZEP Tech Factory/i);
     assert.match(evSent.html, new RegExp(`cid:att-${bigItem.id}@cardoutreach`));
     assert.equal(store.listFollowups().length, fuCountBefore);
+
+    // Verify 5-dimension customer filtering (country, website, company, created_by, created_date) and social discovery/save APIs
+    const mockDb = new Database(crmDbPath);
+    mockDb
+      .prepare("UPDATE customers SET website = 'https://www.europress.de', phone = '+49 30 12345678', created_by = 'SalesAlice', created_at = '2026-12-20 09:30:00' WHERE company = 'EuroPress GmbH'")
+      .run();
+    mockDb.close();
+
+    const filteredCustRes = await fetch(
+      `${baseUrl}/api/customers?country=${encodeURIComponent('德国')}&website=europress.de&company=${encodeURIComponent('EuroPress GmbH')}&created_by=SalesAlice&created_date=2026-12-20`,
+      { headers: { Cookie: cookie } }
+    );
+    assert.equal(filteredCustRes.status, 200);
+    const filteredCustJson = await filteredCustRes.json();
+    assert.equal(filteredCustJson.items.length, 1);
+    assert.equal(filteredCustJson.items[0].company, 'EuroPress GmbH');
+    assert.ok(filteredCustJson.facets.websites.some((w) => w.name === 'europress.de'));
+    assert.ok(filteredCustJson.facets.creators.some((u) => u.name === 'SalesAlice'));
+    assert.ok(filteredCustJson.facets.dates.some((d) => d.name === '2026-12-20'));
+    assert.ok(filteredCustJson.items[0].social_search_links.some((l) => l.platform === 'linkedin'));
+
+    const filteredAnRes = await fetch(
+      `${baseUrl}/api/analysis?country=${encodeURIComponent('德国')}&website=europress.de&company=${encodeURIComponent('EuroPress GmbH')}&created_by=SalesAlice&created_date=2026-12-20`,
+      { headers: { Cookie: cookie } }
+    );
+    assert.equal(filteredAnRes.status, 200);
+    const filteredAnJson = await filteredAnRes.json();
+    assert.equal(filteredAnJson.items.length, 1);
+    assert.equal(filteredAnJson.items[0].company, 'EuroPress GmbH');
+
+    // Verify social link extraction & CRUD endpoints
+    const euCustomer = filteredCustJson.items[0];
+    const searchLinks = buildSocialSearchLinks(euCustomer);
+    assert.ok(searchLinks.some((s) => s.url.includes('linkedin.com/search/results/people')));
+
+    const extracted = extractSocialUrlsFromHtml(
+      '<a href="https://www.linkedin.com/company/europress-gmbh/">LI</a> <a href="https://instagram.com/europress_de">IG</a>'
+    );
+    assert.equal(extracted.length, 2);
+
+    const disc = await discoverSocialAccountsForCustomer(euCustomer, {
+      fetchFn: async (u) => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          u.includes('europress.de')
+            ? '<a href="https://www.linkedin.com/company/europress-gmbh">LinkedIn</a><a href="https://wa.me/493012345678">WhatsApp</a>'
+            : '',
+      }),
+    });
+    assert.ok(disc.candidates.some((c) => c.url.includes('linkedin.com/company/europress-gmbh')));
+
+    const saveSocialRes = await fetch(`${baseUrl}/api/customers/${euCustomer.id}/social/save`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        url: 'https://www.linkedin.com/in/eu-buyer-europress',
+        label: '采购经理 LinkedIn',
+      }),
+    });
+    assert.equal(saveSocialRes.status, 200);
+    const saveSocialJson = await saveSocialRes.json();
+    assert.ok(saveSocialJson.savedLinks.some((l) => l.url === 'https://www.linkedin.com/in/eu-buyer-europress'));
+
+    const savedLinkId = saveSocialJson.savedLinks[0].id;
+    const delSocialRes = await fetch(`${baseUrl}/api/customers/${euCustomer.id}/social/${savedLinkId}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delSocialRes.status, 200);
+    const delSocialJson = await delSocialRes.json();
+    assert.equal(delSocialJson.savedLinks.length, 0);
   } finally {
     server.close();
     store.close();

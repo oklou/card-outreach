@@ -15,10 +15,28 @@ export function parseMultiValues(val) {
   return out;
 }
 
+export function extractWebsiteDomain(raw = '') {
+  const str = String(raw || '').trim().toLowerCase();
+  if (!str) return '';
+  let host = str.replace(/^https?:\/\//i, '').split(/[/?#]/)[0].trim();
+  host = host.replace(/:\d+$/, '').replace(/^www\./, '');
+  if (!host || !host.includes('.')) return '';
+  return host;
+}
+
+function getCustomerTableColumns(db) {
+  try {
+    return new Set(db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name));
+  } catch {
+    return new Set();
+  }
+}
+
 function enrichCustomer(row) {
   if (!row) return null;
   return {
     ...row,
+    website_domain: extractWebsiteDomain(row.website || ''),
     needed_products: parseMultiValues(row.needed_product),
     tag_list: parseMultiValues(row.tags),
   };
@@ -113,19 +131,28 @@ export class CRMReader {
     needed_product = '',
     tag = '',
     has_email = '',
+    country = '',
+    company = '',
+    website = '',
+    created_by = '',
+    created_date = '',
     limit = 500,
     offset = 0,
   } = {}) {
     return this.withDb((db) => {
+      const cols = getCustomerTableColumns(db);
       const where = [];
       const params = [];
 
       if (q && String(q).trim()) {
         const like = `%${String(q).trim()}%`;
-        where.push(
-          '(name LIKE ? OR company LIKE ? OR title LIKE ? OR needed_product LIKE ? OR contact_type LIKE ? OR email LIKE ? OR phone LIKE ? OR tags LIKE ? OR notes LIKE ?)'
-        );
-        for (let i = 0; i < 9; i++) params.push(like);
+        const searchCols = ['name', 'company', 'title', 'needed_product', 'contact_type', 'email', 'phone', 'tags', 'notes', 'website', 'address'];
+        if (cols.has('country')) searchCols.push('country');
+        if (cols.has('created_by')) searchCols.push('created_by');
+        if (cols.has('whatsapp')) searchCols.push('whatsapp');
+        if (cols.has('social_media')) searchCols.push('social_media');
+        where.push(`(${searchCols.map((col) => `${col} LIKE ?`).join(' OR ')})`);
+        for (let i = 0; i < searchCols.length; i++) params.push(like);
       }
 
       if (contact_type === '__EMPTY__') {
@@ -148,6 +175,32 @@ export class CRMReader {
         params.push(`%${String(tag).trim()}%`);
       }
 
+      if (country && String(country).trim() && cols.has('country')) {
+        where.push('TRIM(COALESCE(country, \'\')) = ?');
+        params.push(String(country).trim());
+      }
+
+      if (company && String(company).trim()) {
+        where.push('TRIM(COALESCE(company, \'\')) = ?');
+        params.push(String(company).trim());
+      }
+
+      if (website && String(website).trim()) {
+        const dom = extractWebsiteDomain(website.trim()) || String(website).trim().toLowerCase();
+        where.push('(LOWER(COALESCE(website, \'\')) = ? OR LOWER(COALESCE(website, \'\')) LIKE ? OR LOWER(COALESCE(website, \'\')) LIKE ? OR LOWER(COALESCE(website, \'\')) LIKE ?)');
+        params.push(dom, `%://${dom}%`, `%://www.${dom}%`, `www.${dom}%`);
+      }
+
+      if (created_by && String(created_by).trim() && cols.has('created_by')) {
+        where.push('TRIM(COALESCE(created_by, \'\')) = ?');
+        params.push(String(created_by).trim());
+      }
+
+      if (created_date && String(created_date).trim() && cols.has('created_at')) {
+        where.push('substr(COALESCE(created_at, \'\'), 1, 10) = ?');
+        params.push(String(created_date).trim());
+      }
+
       if (has_email === 'true' || has_email === true) {
         where.push("TRIM(COALESCE(email, '')) != ''");
       } else if (has_email === 'false' || has_email === false) {
@@ -158,6 +211,56 @@ export class CRMReader {
       const sql = `SELECT * FROM customers ${whereSql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
       params.push(Number(limit), Number(offset));
       return db.prepare(sql).all(...params).map(enrichCustomer);
+    });
+  }
+
+  listFacets() {
+    return this.withDb((db) => {
+      const cols = getCustomerTableColumns(db);
+      const selectCols = [
+        'company',
+        'website',
+        cols.has('country') ? 'country' : "'' AS country",
+        cols.has('created_by') ? 'created_by' : "'' AS created_by",
+        cols.has('created_at') ? 'created_at' : "'' AS created_at",
+      ];
+      const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM customers`).all();
+
+      const countryMap = new Map();
+      const companyMap = new Map();
+      const websiteMap = new Map();
+      const creatorMap = new Map();
+      const dateMap = new Map();
+
+      for (const r of rows) {
+        const ctry = String(r.country || '').trim();
+        if (ctry) countryMap.set(ctry, (countryMap.get(ctry) || 0) + 1);
+
+        const comp = String(r.company || '').trim();
+        if (comp) companyMap.set(comp, (companyMap.get(comp) || 0) + 1);
+
+        const dom = extractWebsiteDomain(r.website || '');
+        if (dom) websiteMap.set(dom, (websiteMap.get(dom) || 0) + 1);
+
+        const creator = String(r.created_by || '').trim();
+        if (creator) creatorMap.set(creator, (creatorMap.get(creator) || 0) + 1);
+
+        const dt = String(r.created_at || '').trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dt)) dateMap.set(dt, (dateMap.get(dt) || 0) + 1);
+      }
+
+      const toSorted = (map, sortByDateDesc = false) =>
+        Array.from(map.entries())
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => (sortByDateDesc ? b.name.localeCompare(a.name) : b.count - a.count || a.name.localeCompare(b.name)));
+
+      return {
+        countries: toSorted(countryMap),
+        companies: toSorted(companyMap),
+        websites: toSorted(websiteMap),
+        creators: toSorted(creatorMap),
+        dates: toSorted(dateMap, true),
+      };
     });
   }
 
