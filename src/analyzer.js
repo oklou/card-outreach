@@ -219,7 +219,11 @@ export async function callLlmJson(prompt, aiSettings = {}, { temperature = 0.3 }
   return { parsed: JSON.parse(cleaned), modelUsed };
 }
 
-export async function analyzeCustomerWithLLM(customer = {}, aiSettings = {}, { allowFallback = true } = {}) {
+export async function analyzeCustomerWithLLM(
+  customer = {},
+  aiSettings = {},
+  { allowFallback = true, socialCandidates = [] } = {}
+) {
   const provider = String(aiSettings.ai_provider || 'none').toLowerCase();
   const apiKey = String(aiSettings.ai_api_key || '').trim();
 
@@ -229,6 +233,14 @@ export async function analyzeCustomerWithLLM(customer = {}, aiSettings = {}, { a
     }
     return analyzeCustomerLocally(customer);
   }
+
+  const candidateText =
+    Array.isArray(socialCandidates) && socialCandidates.length
+      ? `\nDiscovered Candidate Social Media Links (verify which URLs genuinely belong to this person or company):\n${socialCandidates
+          .slice(0, 12)
+          .map((c) => `- [${c.platform || c.label || 'social'}] ${c.url} (source: ${c.source || 'web'})`)
+          .join('\n')}\n`
+      : '';
 
   const prompt = `You are a senior B2B foreign trade customer analyst for a press-fit piping and industrial valve manufacturer (plus Zpress surfboards).
 Analyze the following CRM customer record (especially the notes and OCR business card text) and return STRICT JSON only.
@@ -252,7 +264,7 @@ Customer Record:
 - Address: ${customer.address || ''}
 - Tags: ${customer.tags || ''}
 - Notes: ${customer.notes || ''}
-- Raw Business Card OCR Text: ${customer.raw_ocr_text || ''}
+- Raw Business Card OCR Text: ${customer.raw_ocr_text || ''}${candidateText}
 
 Return a single JSON object with these exact keys:
 {
@@ -264,7 +276,8 @@ Return a single JSON object with these exact keys:
   "recommended_category": "US 产品开发信" | "EU 产品开发信" | "IPS 产品开发信" | "阀门产品开发信" | "Zpress冲浪板客户" | "默认通用开发信",
   "include_ips_addon": true | false,
   "ai_summary": "concise Chinese executive summary (1-2 sentences) explaining why this template & outreach angle fit",
-  "personalized_hook": "1-2 natural English sentences for the opening/body of an outreach email referencing the customer's company, role, region, or notes without fabricating facts"
+  "personalized_hook": "1-2 natural English sentences for the opening/body of an outreach email referencing the customer's company, role, region, or notes without fabricating facts",
+  "verified_social_urls": ["subset of discovered candidate URLs above that best match this customer or their company, or empty array"]
 }`;
 
   const { parsed, modelUsed } = await callLlmJson(prompt, aiSettings, { temperature: 0.3 });
@@ -274,6 +287,9 @@ Return a single JSON object with these exact keys:
 
   const intentRaw = String(parsed.intent_level || 'B').trim().toUpperCase();
   const intentLevel = ['A', 'B', 'C'].includes(intentRaw) ? intentRaw : 'B';
+  const verifiedSocialUrls = Array.isArray(parsed.verified_social_urls)
+    ? parsed.verified_social_urls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
+    : [];
 
   return {
     analysis_engine: 'llm',
@@ -287,6 +303,7 @@ Return a single JSON object with these exact keys:
     include_ips_addon: parsed.include_ips_addon !== false,
     ai_summary: String(parsed.ai_summary || '').trim(),
     personalized_hook: String(parsed.personalized_hook || '').trim(),
+    verified_social_urls: verifiedSocialUrls,
     raw: parsed,
   };
 }

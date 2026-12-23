@@ -12,6 +12,7 @@ const state = {
   attachments: [],
   logs: [],
   selectedIds: new Set(),
+  anSelectedIds: new Set(),
   activeComposeCustomer: null,
   activeComposeHook: '',
   activeComposeSenderSig: '',
@@ -491,6 +492,18 @@ async function loadAnalysis() {
   }
 }
 
+function updateAnalysisSelectionUI() {
+  const count = state.anSelectedIds.size;
+  if ($('an-selected-count')) $('an-selected-count').textContent = String(count);
+  if ($('an-analyze-selected-btn')) $('an-analyze-selected-btn').disabled = count === 0;
+  const visibleIds = (state.analysisItems || []).map((x) => Number(x.customer_id));
+  const allChecked = visibleIds.length > 0 && visibleIds.every((id) => state.anSelectedIds.has(id));
+  if ($('an-select-all-cb')) $('an-select-all-cb').checked = allChecked;
+  if ($('an-summary-text')) {
+    $('an-summary-text').textContent = `当前筛选共 ${visibleIds.length} 位客户 · 已勾选 ${count} 位`;
+  }
+}
+
 function renderAnalysisList() {
   const list = $('analysis-list');
   if (!state.analysisItems.length) {
@@ -499,11 +512,13 @@ function renderAnalysisList() {
         <div style="font-size:1.1rem;font-weight:600;margin-bottom:8px;">分析库暂无数据</div>
         <div class="muted small" style="margin-bottom:14px;">请点击右上角「🧠 同步并用 AI 分析客户」，系统将读取 CardCRM 中的客户资料与备注，生成带有客户分析内容的新数据库。</div>
       </div>`;
+    updateAnalysisSelectionUI();
     return;
   }
 
   list.innerHTML = state.analysisItems
     .map((item) => {
+      const checked = state.anSelectedIds.has(Number(item.customer_id)) ? 'checked' : '';
       const senderLabel = item.assigned_sender_email
         ? `${item.assigned_sender_name || '指定邮箱'} <${item.assigned_sender_email}>`
         : '尚未指定发件邮箱';
@@ -523,7 +538,8 @@ function renderAnalysisList() {
       return `
         <div class="analysis-card" data-id="${item.customer_id}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div class="cust-name">
+            <div class="cust-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <input type="checkbox" class="an-cust-cb" data-id="${item.customer_id}" ${checked} title="选择此客户进行 AI 分析" />
               <span>${escapeHtml(item.name || '未命名客户')}</span>
               <span class="tag intent-${escapeHtml(item.intent_level)}">${escapeHtml(item.intent_level)} 级意向</span>
               <span class="tag region">${escapeHtml(item.market_region || 'Global')}</span>
@@ -531,7 +547,7 @@ function renderAnalysisList() {
               ${statusBadge}
             </div>
             <div class="btn-row">
-              <button class="btn btn-sm btn-outline an-reanalyze-btn" data-id="${item.customer_id}">✨ 重新分析</button>
+              <button class="btn btn-sm btn-outline an-reanalyze-btn" data-id="${item.customer_id}">✨ AI重分析+搜社媒</button>
               <button class="btn btn-sm btn-outline an-edit-btn" data-id="${item.customer_id}">✏️ 编辑安排</button>
               <button class="btn btn-sm btn-outline open-social-btn" data-id="${item.customer_id}">🔗 搜社媒/加好友</button>
               <button class="btn btn-sm btn-primary an-send-btn" data-id="${item.customer_id}">✉️ 预览并发送</button>
@@ -571,20 +587,36 @@ function renderAnalysisList() {
     })
     .join('');
 
+  list.querySelectorAll('.an-cust-cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const id = Number(cb.dataset.id);
+      if (cb.checked) state.anSelectedIds.add(id);
+      else state.anSelectedIds.delete(id);
+      updateAnalysisSelectionUI();
+    });
+  });
+
   list.querySelectorAll('.an-reanalyze-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = Number(btn.dataset.id);
+      const discoverSocial = $('an-discover-social-cb')?.checked !== false;
       btn.disabled = true;
-      btn.textContent = '分析中...';
+      btn.textContent = discoverSocial ? '分析与搜社媒中...' : '分析中...';
       try {
-        await api(`/api/analysis/${id}/reanalyze`, { method: 'POST', body: {} });
+        const res = await api(`/api/analysis/${id}/reanalyze`, {
+          method: 'POST',
+          body: { discoverSocial },
+        });
         await Promise.all([loadAnalysis(), loadCustomers(), loadMeta()]);
-        showToast('已完成该客户的 AI 重新分析', 'success');
+        showToast(
+          `已完成该客户的 AI 分析${res.socialSavedCount ? `，并自动查找到 ${res.socialSavedCount} 个社交媒体链接` : ''}`,
+          'success'
+        );
       } catch (err) {
         showToast(err.message, 'error');
       } finally {
         btn.disabled = false;
-        btn.textContent = '✨ 重新分析';
+        btn.textContent = '✨ AI重分析+搜社媒';
       }
     });
   });
@@ -600,17 +632,52 @@ function renderAnalysisList() {
   list.querySelectorAll('.open-social-btn').forEach((btn) => {
     btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
   });
+
+  updateAnalysisSelectionUI();
+}
+
+async function runAnalyzeSelectedCustomers() {
+  const customerIds = Array.from(state.anSelectedIds);
+  if (!customerIds.length) {
+    showToast('请先勾选至少一位客户进行 AI 分析', 'error');
+    return;
+  }
+  const btn = $('an-analyze-selected-btn');
+  const discoverSocial = $('an-discover-social-cb')?.checked !== false;
+  btn.disabled = true;
+  btn.textContent = discoverSocial ? `🤖 分析与搜社媒 (${customerIds.length})...` : `🤖 分析中 (${customerIds.length})...`;
+  try {
+    const res = await api('/api/analysis/analyze-selected', {
+      method: 'POST',
+      body: { customerIds, discoverSocial },
+    });
+    await Promise.all([loadMeta(), loadAnalysis(), loadCustomers()]);
+    showToast(
+      `✅ 已完成 ${res.analyzedCount} 位所选客户的 AI 分析${
+        discoverSocial ? `，自动查找并保存 ${res.socialDiscoveredTotal || 0} 个社交媒体主页` : ''
+      }${res.failedCount ? `（失败 ${res.failedCount} 位）` : ''}`,
+      res.failedCount ? 'error' : 'success'
+    );
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    updateAnalysisSelectionUI();
+    if ($('an-analyze-selected-btn')) {
+      $('an-analyze-selected-btn').innerHTML = `✨ AI 分析所选 (<span id="an-selected-count">${state.anSelectedIds.size}</span>)`;
+    }
+  }
 }
 
 async function runSyncAnalysis(force = false) {
   const btn = force ? $('sync-force-btn') : $('sync-analysis-btn');
   const orig = btn.textContent;
+  const discoverSocial = Boolean($('an-discover-social-cb')?.checked);
   btn.disabled = true;
   btn.textContent = '🧠 正在读取 CRM 并分析...';
   try {
     const res = await api('/api/analysis/sync', {
       method: 'POST',
-      body: { force },
+      body: { force, discoverSocial },
     });
     const r = res.run || {};
     showToast(
@@ -2275,6 +2342,25 @@ function bindEvents() {
   // Analysis tab events
   $('sync-analysis-btn').addEventListener('click', () => runSyncAnalysis(false));
   $('sync-force-btn').addEventListener('click', () => runSyncAnalysis(true));
+  $('an-analyze-selected-btn')?.addEventListener('click', runAnalyzeSelectedCustomers);
+  $('an-select-all-cb')?.addEventListener('change', (e) => {
+    if (e.target.checked) state.analysisItems.forEach((x) => state.anSelectedIds.add(Number(x.customer_id)));
+    else state.analysisItems.forEach((x) => state.anSelectedIds.delete(Number(x.customer_id)));
+    renderAnalysisList();
+  });
+  $('an-select-pending-btn')?.addEventListener('click', () => {
+    state.anSelectedIds.clear();
+    for (const item of state.analysisItems || []) {
+      if (item.analysis_engine !== 'llm' || !(item.direct_social || []).some((s) => s.platform !== 'website')) {
+        state.anSelectedIds.add(Number(item.customer_id));
+      }
+    }
+    renderAnalysisList();
+  });
+  $('an-clear-select-btn')?.addEventListener('click', () => {
+    state.anSelectedIds.clear();
+    renderAnalysisList();
+  });
   [
     'an-filter-q',
     'an-filter-region',

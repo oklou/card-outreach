@@ -1375,3 +1375,153 @@ test('IMAP reply monitor classifies human reply / OOO / bounce and AI generates 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Selected customer AI analysis searches social media pages and saves verified links', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-outreach-an-social-'));
+  const crmDbPath = path.join(tmpDir, 'crm.db');
+  createMockCrmDb(crmDbPath);
+
+  const socialDiscoverCalls = [];
+  const analyzerSocialInputs = [];
+
+  const { app, store, analysisStore } = createApp({
+    dataDir: path.join(tmpDir, 'data'),
+    attachmentsDir: path.join(tmpDir, 'attachments'),
+    defaultCrmDbPath: crmDbPath,
+    socialDiscoverImpl: async (customer) => {
+      socialDiscoverCalls.push(customer.id);
+      const slug = String(customer.company || customer.name || 'lead')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-');
+      return {
+        customerId: customer.id,
+        company: customer.company,
+        name: customer.name,
+        website: customer.website || '',
+        candidates: [
+          {
+            platform: 'linkedin',
+            label: 'LinkedIn',
+            url: `https://www.linkedin.com/company/${slug}`,
+            source: 'website_scrape',
+            confidence: 'high',
+            title: `${customer.company || customer.name} Official LinkedIn`,
+          },
+          {
+            platform: 'instagram',
+            label: 'Instagram',
+            url: `https://www.instagram.com/${slug}/`,
+            source: 'search_engine',
+            confidence: 'medium',
+            title: `${customer.company || customer.name} IG`,
+          },
+        ],
+        notes: ['官网抓取发现 LinkedIn 页面', '搜索引擎命中 Instagram 页面'],
+      };
+    },
+    analyzerImpl: {
+      analyzeCustomerWithLLM: async (customer, aiSettings, { socialCandidates = [] } = {}) => {
+        analyzerSocialInputs.push({ customerId: customer.id, count: socialCandidates.length });
+        const linkedin = socialCandidates.find((s) => s.platform === 'linkedin');
+        return {
+          market_region: 'EU',
+          customer_role: 'Contractor',
+          inferred_products: ['PEX-a Pipe', 'Brass Fittings'],
+          pain_points: ['Lead time'],
+          intent_level: 'high',
+          recommended_category: 'EU',
+          include_ips_addon: false,
+          ai_summary: `${customer.company || customer.name} high-potential lead`,
+          personalized_hook: 'Notice your focus on PEX piping systems.',
+          verified_social_urls: linkedin ? [linkedin.url] : [],
+          analysis_engine: 'llm',
+          analysis_model: 'mock-social-llm',
+        };
+      },
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kanranhu@zep-tech.net', password: '62790100' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+
+    const custList = await (await fetch(`${baseUrl}/api/customers`, { headers })).json();
+    assert.ok(custList.items.length >= 2);
+    const custA = custList.items[0];
+    const custB = custList.items[1];
+    analyzerSocialInputs.length = 0;
+
+    // Analyze selected 2 customers with social discovery enabled
+    const selRes = await fetch(`${baseUrl}/api/analysis/analyze-selected`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        customerIds: [custA.id, custB.id],
+        discoverSocial: true,
+      }),
+    });
+    assert.equal(selRes.status, 200);
+    const selJson = await selRes.json();
+    assert.equal(selJson.ok, true);
+    assert.equal(selJson.analyzedCount, 2);
+    assert.equal(selJson.failedCount, 0);
+    assert.ok(selJson.socialDiscoveredTotal >= 4);
+    assert.deepEqual(socialDiscoverCalls, [custA.id, custB.id]);
+    assert.deepEqual(
+      analyzerSocialInputs.map((x) => x.count),
+      [2, 2]
+    );
+
+    // Verify discovered + AI-verified social links were saved for custA
+    const socialARes = await fetch(`${baseUrl}/api/customers/${custA.id}/social`, { headers });
+    assert.equal(socialARes.status, 200);
+    const socialA = await socialARes.json();
+    assert.ok(socialA.savedLinks.some((l) => l.platform === 'linkedin' && l.source === 'ai_verified'));
+    assert.ok(socialA.savedLinks.some((l) => l.platform === 'instagram' && l.source === 'search_engine'));
+
+    // Reanalyze custB with discoverSocial: false -> does not call socialDiscoverImpl again
+    const callsBeforeSkip = socialDiscoverCalls.length;
+    const reNoSocialRes = await fetch(`${baseUrl}/api/analysis/${custB.id}/reanalyze`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ discoverSocial: false }),
+    });
+    assert.equal(reNoSocialRes.status, 200);
+    const reNoSocialJson = await reNoSocialRes.json();
+    assert.equal(socialDiscoverCalls.length, callsBeforeSkip);
+    assert.equal(reNoSocialJson.socialSavedCount, 0);
+
+    // Reanalyze custB with default discoverSocial: true -> runs social discovery & reports candidates
+    const reWithSocialRes = await fetch(`${baseUrl}/api/analysis/${custB.id}/reanalyze`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(reWithSocialRes.status, 200);
+    const reWithSocialJson = await reWithSocialRes.json();
+    assert.equal(socialDiscoverCalls.length, callsBeforeSkip + 1);
+    assert.ok(reWithSocialJson.socialSavedCount >= 2);
+    assert.equal(reWithSocialJson.socialCandidates.length, 2);
+
+    // Analysis summary & runs recorded
+    const anRes = await fetch(`${baseUrl}/api/analysis`, { headers });
+    assert.equal(anRes.status, 200);
+    const anJson = await anRes.json();
+    assert.ok(anJson.runs.length >= 1);
+    assert.ok(anJson.runs[0].notes.includes('社媒'));
+  } finally {
+    server.close();
+    store.close();
+    analysisStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

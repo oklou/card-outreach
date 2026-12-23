@@ -133,6 +133,7 @@
               <a class="btn btn-outline" href="/api/analysis/export/db">💾 下载分析库 (.db)</a>
               <a class="btn btn-outline" href="/api/analysis/export/json">📄 导出 JSON</a>
               <button class="btn btn-outline" id="sync-force-btn">♻️ 全量重分析</button>
+              <button class="btn btn-outline" id="an-analyze-selected-btn" disabled>✨ AI 分析所选 (<span id="an-selected-count">0</span>)</button>
               <button class="btn btn-primary" id="sync-analysis-btn">🧠 同步并用 AI 分析客户</button>
             </div>
           </div>
@@ -193,6 +194,19 @@
                 <option value="">全部添加日期</option>
               </select>
               <button type="button" class="btn btn-sm btn-outline hidden" id="an-reset-filters-btn">重置筛选</button>
+            </div>
+            <div class="select-bar">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="an-select-all-cb" />
+                <span>全选当前列表</span>
+              </label>
+              <button type="button" class="btn btn-sm btn-outline" id="an-select-pending-btn">仅勾选未 LLM 分析</button>
+              <button type="button" class="btn btn-sm btn-outline" id="an-clear-select-btn">清空勾选</button>
+              <label class="checkbox-inline" style="margin-left:auto;">
+                <input type="checkbox" id="an-discover-social-cb" checked />
+                <span>🔍 分析时查找社交媒体主页</span>
+              </label>
+              <span class="muted small" id="an-summary-text">共 0 位客户</span>
             </div>
           </div>
 

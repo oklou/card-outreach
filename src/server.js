@@ -103,6 +103,7 @@ export function createApp({
   mailerImpl = { verifySmtpConnection, sendOutreachEmail },
   imapImpl = { verifyImapConnection, fetchRecentInboxMessages },
   analyzerImpl = {},
+  socialDiscoverImpl = discoverSocialAccountsForCustomer,
 } = {}) {
   const effectiveAnalyzer = {
     analyzeCustomerWithLLM,
@@ -595,7 +596,129 @@ export function createApp({
     }
   }
 
-  async function syncCrmWithAnalysis({ force = false, strictLlm = false, recordRun = 'if_changed', reason = '' } = {}) {
+  async function analyzeCustomerAndSave(
+    crm,
+    { settings, templates, strictLlm = false, discoverSocial = false, existing = null, keepManualTpl = false } = {}
+  ) {
+    let socialDiscovery = { candidates: [], notes: [] };
+    if (discoverSocial) {
+      try {
+        socialDiscovery = (await socialDiscoverImpl(crm)) || { candidates: [], notes: [] };
+      } catch {
+        socialDiscovery = { candidates: [], notes: [] };
+      }
+    }
+
+    const analysis = await analyzerImpl.analyzeCustomerWithLLM(crm, settings, {
+      allowFallback: !strictLlm,
+      socialCandidates: socialDiscovery.candidates || [],
+    });
+
+    let socialSavedCount = 0;
+    if (discoverSocial && Array.isArray(socialDiscovery.candidates) && socialDiscovery.candidates.length) {
+      const verifiedSet = new Set(
+        (analysis.verified_social_urls || []).map((u) => u.replace(/\/+$/, '').toLowerCase())
+      );
+      const sortedCandidates = [...socialDiscovery.candidates].sort((a, b) => {
+        const aVer = verifiedSet.has(String(a.url || '').replace(/\/+$/, '').toLowerCase()) ? 1 : 0;
+        const bVer = verifiedSet.has(String(b.url || '').replace(/\/+$/, '').toLowerCase()) ? 1 : 0;
+        if (aVer !== bVer) return bVer - aVer;
+        const aSite = a.source === 'website_scrape' ? 1 : 0;
+        const bSite = b.source === 'website_scrape' ? 1 : 0;
+        return bSite - aSite;
+      });
+
+      const toSave = sortedCandidates.slice(0, 5);
+      for (const cand of toSave) {
+        try {
+          const isAiVerified = verifiedSet.has(String(cand.url || '').replace(/\/+$/, '').toLowerCase());
+          store.saveCustomerSocialLink(crm.id, {
+            platform: cand.platform || 'social',
+            url: cand.url,
+            label: cand.label || 'AI 分析发现',
+            source: isAiVerified ? 'ai_verified' : cand.source || 'ai_analysis',
+          });
+          socialSavedCount += 1;
+        } catch {
+          // ignore duplicate/invalid social link
+        }
+      }
+    }
+
+    const merged = {
+      ...crm,
+      market_region: analysis.market_region,
+      customer_role: analysis.customer_role,
+      inferred_products: analysis.inferred_products,
+      pain_points: analysis.pain_points,
+      intent_level: analysis.intent_level,
+      recommended_category: analysis.recommended_category,
+    };
+
+    const matched = matchTemplateForCustomer(merged, templates);
+    const tpl = matched?.template || null;
+    const resolvedSender = store.resolveSenderAccount({
+      template: tpl,
+      analyzedCustomer: {
+        recommended_category: analysis.recommended_category,
+        market_region: analysis.market_region,
+        contact_type: crm.contact_type,
+        assigned_sender_id: existing?.assigned_sender_id || null,
+      },
+    });
+
+    const item = analysisStore.upsertAnalyzedCustomer({
+      customer_id: crm.id,
+      name: crm.name,
+      company: crm.company,
+      title: crm.title,
+      needed_product: crm.needed_product,
+      contact_type: crm.contact_type,
+      phone: crm.phone,
+      email: crm.email,
+      website: crm.website,
+      address: crm.address,
+      tags: crm.tags,
+      notes: crm.notes,
+      raw_ocr_text: crm.raw_ocr_text,
+      crm_updated_at: crm.updated_at,
+      analysis_engine: analysis.analysis_engine,
+      analysis_model: analysis.analysis_model,
+      market_region: analysis.market_region,
+      customer_role: analysis.customer_role,
+      inferred_products: analysis.inferred_products,
+      pain_points: analysis.pain_points,
+      intent_level: analysis.intent_level,
+      recommended_category: analysis.recommended_category,
+      include_ips_addon: analysis.include_ips_addon,
+      ai_summary: analysis.ai_summary,
+      personalized_hook: analysis.personalized_hook,
+      analysis_raw_json: analysis.raw || {},
+      assigned_template_id: keepManualTpl ? existing.assigned_template_id : tpl?.id || null,
+      assigned_template_name: keepManualTpl ? existing.assigned_template_name : tpl?.name || '',
+      match_reason: keepManualTpl ? existing.match_reason : matched?.reason || '',
+      assigned_sender_id: resolvedSender?.account?.id || null,
+      assigned_sender_email: resolvedSender?.account?.email || settings.sender_email || settings.smtp_user || '',
+      assigned_sender_name: resolvedSender?.account?.name || (settings.smtp_host ? '全局默认邮箱' : ''),
+      outreach_status: crm.email && crm.email.includes('@') ? 'ready' : 'pending',
+    });
+
+    return {
+      item,
+      analysis,
+      socialSavedCount,
+      socialCandidates: socialDiscovery.candidates || [],
+      socialNotes: socialDiscovery.notes || [],
+    };
+  }
+
+  async function syncCrmWithAnalysis({
+    force = false,
+    strictLlm = false,
+    discoverSocial = false,
+    recordRun = 'if_changed',
+    reason = '',
+  } = {}) {
     if (inFlightSync) {
       await inFlightSync;
       if (!force) {
@@ -644,70 +767,17 @@ export function createApp({
         }
 
         try {
-          const analysis = await analyzerImpl.analyzeCustomerWithLLM(crm, settings, {
-            allowFallback: !strictLlm,
+          const keepManualTpl = Boolean(!force && existing?.assigned_template_id && String(existing.match_reason || '').includes('手动'));
+          const { analysis } = await analyzeCustomerAndSave(crm, {
+            settings,
+            templates,
+            strictLlm,
+            discoverSocial,
+            existing,
+            keepManualTpl,
           });
           lastEngine = analysis.analysis_engine;
           lastModel = analysis.analysis_model;
-
-          const merged = {
-            ...crm,
-            market_region: analysis.market_region,
-            customer_role: analysis.customer_role,
-            inferred_products: analysis.inferred_products,
-            pain_points: analysis.pain_points,
-            intent_level: analysis.intent_level,
-            recommended_category: analysis.recommended_category,
-          };
-
-          const matched = matchTemplateForCustomer(merged, templates);
-          const tpl = matched?.template || null;
-          const resolvedSender = store.resolveSenderAccount({
-            template: tpl,
-            analyzedCustomer: {
-              recommended_category: analysis.recommended_category,
-              market_region: analysis.market_region,
-              contact_type: crm.contact_type,
-              assigned_sender_id: existing?.assigned_sender_id || null,
-            },
-          });
-
-          const keepManualTpl = Boolean(!force && existing?.assigned_template_id && String(existing.match_reason || '').includes('手动'));
-          analysisStore.upsertAnalyzedCustomer({
-            customer_id: crm.id,
-            name: crm.name,
-            company: crm.company,
-            title: crm.title,
-            needed_product: crm.needed_product,
-            contact_type: crm.contact_type,
-            phone: crm.phone,
-            email: crm.email,
-            website: crm.website,
-            address: crm.address,
-            tags: crm.tags,
-            notes: crm.notes,
-            raw_ocr_text: crm.raw_ocr_text,
-            crm_updated_at: crm.updated_at,
-            analysis_engine: analysis.analysis_engine,
-            analysis_model: analysis.analysis_model,
-            market_region: analysis.market_region,
-            customer_role: analysis.customer_role,
-            inferred_products: analysis.inferred_products,
-            pain_points: analysis.pain_points,
-            intent_level: analysis.intent_level,
-            recommended_category: analysis.recommended_category,
-            include_ips_addon: analysis.include_ips_addon,
-            ai_summary: analysis.ai_summary,
-            personalized_hook: analysis.personalized_hook,
-            analysis_raw_json: analysis.raw || {},
-            assigned_template_id: keepManualTpl ? existing.assigned_template_id : tpl?.id || null,
-            assigned_template_name: keepManualTpl ? existing.assigned_template_name : tpl?.name || '',
-            match_reason: keepManualTpl ? existing.match_reason : matched?.reason || '',
-            assigned_sender_id: resolvedSender?.account?.id || null,
-            assigned_sender_email: resolvedSender?.account?.email || settings.sender_email || settings.smtp_user || '',
-            assigned_sender_name: resolvedSender?.account?.name || (settings.smtp_host ? '全局默认邮箱' : ''),
-            outreach_status: crm.email && crm.email.includes('@') ? 'ready' : 'pending',
-          });
           analyzedCount += 1;
         } catch (err) {
           failedCount += 1;
@@ -1045,10 +1115,11 @@ export function createApp({
 
   app.post('/api/analysis/sync', requireAuth, async (req, res) => {
     try {
-      const { force = false, strictLlm = false } = req.body || {};
+      const { force = false, strictLlm = false, discoverSocial = false } = req.body || {};
       const result = await syncCrmWithAnalysis({
         force: Boolean(force),
         strictLlm: Boolean(strictLlm),
+        discoverSocial: Boolean(discoverSocial),
         recordRun: 'always',
         reason: force ? '全量重新分析' : '手动触发增量同步分析',
       });
@@ -1064,6 +1135,85 @@ export function createApp({
     }
   });
 
+  app.post('/api/analysis/analyze-selected', requireAuth, async (req, res) => {
+    try {
+      const { customerIds = [], strictLlm = false, discoverSocial = true } = req.body || {};
+      const cleanIds = Array.isArray(customerIds)
+        ? [...new Set(customerIds.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0))]
+        : [];
+      if (!cleanIds.length) {
+        return res.status(400).json({ error: '请先勾选至少一位客户进行 AI 分析' });
+      }
+      const settings = getEffectiveSettings();
+      const templates = store.listTemplates({ activeOnly: true });
+      const customers = crmReader.getCustomersByIds(cleanIds);
+      if (!customers.length) {
+        return res.status(404).json({ error: '未在 CardCRM 中找到所选客户' });
+      }
+
+      let analyzedCount = 0;
+      let failedCount = 0;
+      let socialDiscoveredTotal = 0;
+      let lastEngine = 'local_rule';
+      let lastModel = 'rule-v1';
+      const results = [];
+
+      for (const crm of customers) {
+        try {
+          const existing = analysisStore.getCustomer(crm.id);
+          const out = await analyzeCustomerAndSave(crm, {
+            settings,
+            templates,
+            strictLlm: Boolean(strictLlm),
+            discoverSocial: discoverSocial !== false,
+            existing,
+            keepManualTpl: false,
+          });
+          lastEngine = out.analysis.analysis_engine;
+          lastModel = out.analysis.analysis_model;
+          analyzedCount += 1;
+          socialDiscoveredTotal += out.socialSavedCount || 0;
+          results.push({
+            customer_id: crm.id,
+            name: crm.name,
+            ok: true,
+            socialSavedCount: out.socialSavedCount || 0,
+            engine: out.analysis.analysis_engine,
+          });
+        } catch (err) {
+          failedCount += 1;
+          results.push({
+            customer_id: crm.id,
+            name: crm.name,
+            ok: false,
+            error: err.message,
+          });
+        }
+      }
+
+      analysisStore.recordRun({
+        engine: lastEngine,
+        model: lastModel,
+        total_scanned: customers.length,
+        analyzed_count: analyzedCount,
+        skipped_count: 0,
+        failed_count: failedCount,
+        notes: `手动选择 ${customers.length} 位客户分析${discoverSocial !== false ? `（含社媒查找，保存 ${socialDiscoveredTotal} 条）` : ''}`,
+      });
+
+      res.json({
+        ok: true,
+        analyzedCount,
+        failedCount,
+        socialDiscoveredTotal,
+        results,
+        stats: analysisStore.getStats(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.post('/api/analysis/:customerId/reanalyze', requireAuth, async (req, res) => {
     try {
       const crm = crmReader.getCustomer(req.params.customerId);
@@ -1071,65 +1221,26 @@ export function createApp({
       const settings = getEffectiveSettings();
       const templates = store.listTemplates({ activeOnly: true });
       const strictLlm = Boolean(req.body?.strictLlm);
+      const discoverSocial = req.body?.discoverSocial !== false;
+      const existing = analysisStore.getCustomer(crm.id);
 
-      const analysis = await analyzerImpl.analyzeCustomerWithLLM(crm, settings, { allowFallback: !strictLlm });
-      const merged = {
-        ...crm,
-        market_region: analysis.market_region,
-        customer_role: analysis.customer_role,
-        inferred_products: analysis.inferred_products,
-        pain_points: analysis.pain_points,
-        intent_level: analysis.intent_level,
-        recommended_category: analysis.recommended_category,
-      };
-      const matched = matchTemplateForCustomer(merged, templates);
-      const tpl = matched?.template || null;
-      const resolvedSender = store.resolveSenderAccount({
-        template: tpl,
-        analyzedCustomer: {
-          recommended_category: analysis.recommended_category,
-          market_region: analysis.market_region,
-          contact_type: crm.contact_type,
-        },
+      const out = await analyzeCustomerAndSave(crm, {
+        settings,
+        templates,
+        strictLlm,
+        discoverSocial,
+        existing,
+        keepManualTpl: false,
       });
 
-      const item = analysisStore.upsertAnalyzedCustomer({
-        customer_id: crm.id,
-        name: crm.name,
-        company: crm.company,
-        title: crm.title,
-        needed_product: crm.needed_product,
-        contact_type: crm.contact_type,
-        phone: crm.phone,
-        email: crm.email,
-        website: crm.website,
-        address: crm.address,
-        tags: crm.tags,
-        notes: crm.notes,
-        raw_ocr_text: crm.raw_ocr_text,
-        crm_updated_at: crm.updated_at,
-        analysis_engine: analysis.analysis_engine,
-        analysis_model: analysis.analysis_model,
-        market_region: analysis.market_region,
-        customer_role: analysis.customer_role,
-        inferred_products: analysis.inferred_products,
-        pain_points: analysis.pain_points,
-        intent_level: analysis.intent_level,
-        recommended_category: analysis.recommended_category,
-        include_ips_addon: analysis.include_ips_addon,
-        ai_summary: analysis.ai_summary,
-        personalized_hook: analysis.personalized_hook,
-        analysis_raw_json: analysis.raw || {},
-        assigned_template_id: tpl?.id || null,
-        assigned_template_name: tpl?.name || '',
-        match_reason: matched?.reason || '',
-        assigned_sender_id: resolvedSender?.account?.id || null,
-        assigned_sender_email: resolvedSender?.account?.email || settings.sender_email || settings.smtp_user || '',
-        assigned_sender_name: resolvedSender?.account?.name || (settings.smtp_host ? '全局默认邮箱' : ''),
-        outreach_status: crm.email && crm.email.includes('@') ? 'ready' : 'pending',
+      res.json({
+        ok: true,
+        item: out.item,
+        socialSavedCount: out.socialSavedCount,
+        socialCandidates: out.socialCandidates,
+        socialNotes: out.socialNotes,
+        stats: analysisStore.getStats(),
       });
-
-      res.json({ ok: true, item, stats: analysisStore.getStats() });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
