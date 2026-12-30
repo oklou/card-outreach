@@ -28,6 +28,12 @@ import {
   getCountryMeta,
   inferCustomerCountry,
 } from './country-classifier.js';
+import {
+  buildExternalMapLinks,
+  computeAddressHash,
+  COUNTRY_CENTERS,
+  resolveCustomerGeoLocation,
+} from './geocoder.js';
 import { matchTemplateForCustomer, polishEmailWithAI, renderTemplate, plainTextBodyToHtml } from './matcher.js';
 import { parseEmlBuffer, sanitizeEmailHtml } from './eml-parser.js';
 import {
@@ -104,6 +110,7 @@ export function createApp({
   imapImpl = { verifyImapConnection, fetchRecentInboxMessages },
   analyzerImpl = {},
   socialDiscoverImpl = discoverSocialAccountsForCustomer,
+  geocodeImpl = resolveCustomerGeoLocation,
 } = {}) {
   const effectiveAnalyzer = {
     analyzeCustomerWithLLM,
@@ -288,6 +295,109 @@ export function createApp({
       },
     })
   );
+  const leafletDistDir = path.join(ROOT_DIR, 'node_modules/leaflet/dist');
+  if (fs.existsSync(leafletDistDir)) {
+    app.use('/vendor/leaflet', express.static(leafletDistDir));
+  }
+
+  function buildCustomerGeoView(customer, countryInfo, cachedGeo = null) {
+    const addrHash = computeAddressHash(customer, countryInfo);
+    const hasValidCache =
+      cachedGeo &&
+      Number.isFinite(Number(cachedGeo.lat)) &&
+      Number.isFinite(Number(cachedGeo.lng)) &&
+      (cachedGeo.precision === 'manual' || cachedGeo.address_hash === addrHash);
+
+    if (hasValidCache) {
+      const geo = {
+        lat: Number(cachedGeo.lat),
+        lng: Number(cachedGeo.lng),
+        precision: cachedGeo.precision || 'exact',
+        source: cachedGeo.source || 'nominatim',
+        formatted_address: cachedGeo.formatted_address || customer.address || '',
+        query_used: cachedGeo.query_used || '',
+        updated_at: cachedGeo.updated_at || '',
+        cached: true,
+        stale: false,
+      };
+      return {
+        ...geo,
+        externalMapLinks: buildExternalMapLinks(customer, geo, countryInfo),
+      };
+    }
+
+    const code = String(countryInfo?.country_code || '').trim().toUpperCase();
+    const fallback = code && COUNTRY_CENTERS[code] ? COUNTRY_CENTERS[code] : null;
+    const geo = {
+      lat: fallback ? fallback.lat : null,
+      lng: fallback ? fallback.lng : null,
+      precision: fallback ? 'country_center' : 'unresolved',
+      source: fallback ? 'country_fallback' : 'none',
+      formatted_address: fallback ? countryInfo?.country_name || fallback.label : '',
+      query_used: '',
+      updated_at: '',
+      cached: false,
+      stale: Boolean(cachedGeo),
+    };
+    return {
+      ...geo,
+      externalMapLinks: buildExternalMapLinks(customer, null, countryInfo),
+    };
+  }
+
+  async function resolveAndSaveCustomerGeo(customer, { customQuery = '', force = false } = {}) {
+    const analysis = analysisStore.getCustomer(customer.id) || null;
+    const override = store.getCountryOverridesMap().get(Number(customer.id)) || null;
+    const countryInfo = inferCustomerCountry(customer, analysis, override);
+    const addrHash = computeAddressHash(customer, countryInfo);
+    const cached = store.getCustomerGeo(customer.id);
+
+    if (
+      !force &&
+      !customQuery &&
+      cached &&
+      Number.isFinite(Number(cached.lat)) &&
+      Number.isFinite(Number(cached.lng)) &&
+      (cached.precision === 'manual' || cached.address_hash === addrHash)
+    ) {
+      return {
+        countryInfo,
+        geo: buildCustomerGeoView(customer, countryInfo, cached),
+        resolvedNow: false,
+      };
+    }
+
+    const resolved = await geocodeImpl(customer, {
+      countryInfo,
+      customQuery,
+      allowNetwork: true,
+    });
+
+    if (!resolved || !Number.isFinite(Number(resolved.lat)) || !Number.isFinite(Number(resolved.lng))) {
+      return {
+        countryInfo,
+        geo: buildCustomerGeoView(customer, countryInfo, null),
+        resolvedNow: false,
+      };
+    }
+
+    const saved = store.saveCustomerGeo(customer.id, {
+      address_input: customQuery || customer.address || '',
+      address_hash: addrHash,
+      query_used: resolved.query_used || '',
+      formatted_address: resolved.formatted_address || '',
+      lat: Number(resolved.lat),
+      lng: Number(resolved.lng),
+      precision: resolved.precision || 'exact',
+      source: resolved.source || 'nominatim',
+    });
+
+    return {
+      countryInfo,
+      geo: buildCustomerGeoView(customer, countryInfo, saved),
+      resolvedNow: true,
+    };
+  }
 
   function parseCookies(cookieHeader = '') {
     const out = {};
@@ -1045,6 +1155,7 @@ export function createApp({
     const crmById = new Map(rawCrmCustomers.map((c) => [Number(c.id), c]));
     const overridesMap = store.getCountryOverridesMap();
     const socialMap = store.listAllSocialLinksMap();
+    const geoMap = store.listCustomerGeosMap();
 
     let items = analysisStore
       .listCustomers({
@@ -1071,6 +1182,7 @@ export function createApp({
           social_media: crm.social_media || '',
           website: crm.website || row.website || '',
         };
+        const geo = buildCustomerGeoView(fullCustomer, countryInfo, geoMap.get(Number(row.customer_id)) || null);
         return {
           ...row,
           country_code: countryInfo.country_code,
@@ -1085,6 +1197,7 @@ export function createApp({
           social_media: crm.social_media || '',
           direct_social: extractDirectSocialContacts(fullCustomer, savedLinks),
           social_search_links: buildSocialSearchLinks(fullCustomer),
+          geo,
         };
       });
 
@@ -1410,6 +1523,7 @@ export function createApp({
       const lastSentMap = store.getLastSentMap();
       const overridesMap = store.getCountryOverridesMap();
       const socialMap = store.listAllSocialLinksMap();
+      const geoMap = store.listCustomerGeosMap();
       const settings = getEffectiveSettings();
 
       let items = customers.map((c) => {
@@ -1418,6 +1532,7 @@ export function createApp({
         const override = overridesMap.get(Number(c.id)) || null;
         const countryInfo = inferCustomerCountry(merged, analysis, override);
         const savedLinks = socialMap.get(Number(c.id)) || [];
+        const geo = buildCustomerGeoView(c, countryInfo, geoMap.get(Number(c.id)) || null);
 
         let matchedTemplate = null;
         let matchReason = '';
@@ -1445,6 +1560,7 @@ export function createApp({
           flag: countryInfo.flag,
           direct_social: extractDirectSocialContacts(c, savedLinks),
           social_search_links: buildSocialSearchLinks(c),
+          geo,
           analysis,
           matched: matchedTemplate
             ? {
@@ -3854,6 +3970,272 @@ ${JSON.stringify(
       res.json({ ok: true, ...buildCustomerSocialPayload(customer) });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Company Map & Address Geolocation APIs ---
+  app.get('/api/map/customers', requireAuth, async (req, res) => {
+    try {
+      await ensureCrmSynced();
+      const { q = '', country = '', market_region = '', intent_level = '', precision = '' } = req.query;
+      const rawCustomers = crmReader.listCustomers({ limit: 5000 });
+      const analyzedRows = analysisStore.listCustomers({ limit: 5000 });
+      const analysisMap = new Map(analyzedRows.map((a) => [Number(a.customer_id), a]));
+      const overridesMap = store.getCountryOverridesMap();
+      const socialMap = store.listAllSocialLinksMap();
+      const geoMap = store.listCustomerGeosMap();
+
+      const allItems = rawCustomers.map((c) => {
+        const analysis = analysisMap.get(Number(c.id)) || null;
+        const merged = analysis ? { ...c, ...analysis } : c;
+        const override = overridesMap.get(Number(c.id)) || null;
+        const countryInfo = inferCustomerCountry(merged, analysis, override);
+        const geo = buildCustomerGeoView(c, countryInfo, geoMap.get(Number(c.id)) || null);
+        const savedLinks = socialMap.get(Number(c.id)) || [];
+        return {
+          id: c.id,
+          name: c.name || '',
+          company: c.company || '',
+          title: c.title || '',
+          email: c.email || '',
+          phone: c.phone || '',
+          website: c.website || '',
+          website_domain: extractWebsiteDomain(c.website || ''),
+          address: c.address || '',
+          needed_product: c.needed_product || '',
+          contact_type: c.contact_type || '',
+          created_by: c.created_by || '',
+          created_at: c.created_at || '',
+          country_code: countryInfo.country_code,
+          country_name: countryInfo.country_code !== 'UNKNOWN' ? countryInfo.country_name : '',
+          flag: countryInfo.flag,
+          market_region: analysis?.market_region || '',
+          intent_level: analysis?.intent_level || '',
+          ai_summary: analysis?.ai_summary || '',
+          direct_social: extractDirectSocialContacts(c, savedLinks),
+          geo,
+        };
+      });
+
+      const stats = {
+        total: allItems.length,
+        withAddress: allItems.filter((x) => Boolean(String(x.address || '').trim())).length,
+        exactCount: allItems.filter((x) => x.geo.precision === 'exact' || x.geo.precision === 'manual').length,
+        cityCount: allItems.filter((x) => x.geo.precision === 'city').length,
+        countryCount: allItems.filter((x) => x.geo.precision === 'country_center').length,
+        unresolvedCount: allItems.filter((x) => x.geo.precision === 'unresolved').length,
+      };
+
+      let items = allItems;
+      if (q && String(q).trim()) {
+        const needle = String(q).trim().toLowerCase();
+        items = items.filter((item) =>
+          `${item.name} ${item.company} ${item.address} ${item.country_name} ${item.email} ${item.needed_product} ${item.geo.formatted_address}`
+            .toLowerCase()
+            .includes(needle)
+        );
+      }
+      if (country) {
+        items = items.filter((item) => item.country_name === country || item.country_code === country);
+      }
+      if (market_region) {
+        items = items.filter((item) => item.market_region === market_region);
+      }
+      if (intent_level) {
+        items = items.filter((item) => item.intent_level === intent_level);
+      }
+      if (precision) {
+        if (precision === 'precise') {
+          items = items.filter((item) => item.geo.precision === 'exact' || item.geo.precision === 'manual');
+        } else {
+          items = items.filter((item) => item.geo.precision === precision);
+        }
+      }
+
+      res.json({
+        items,
+        stats,
+        facets: buildUnifiedCustomerFacets(rawCustomers),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/customers/:id/location', requireAuth, async (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const shouldResolve = req.query.resolve === '1' || req.query.resolve === 'true';
+      let result;
+      if (shouldResolve) {
+        result = await resolveAndSaveCustomerGeo(customer);
+      } else {
+        const analysis = analysisStore.getCustomer(customer.id) || null;
+        const override = store.getCountryOverridesMap().get(Number(customer.id)) || null;
+        const countryInfo = inferCustomerCountry(customer, analysis, override);
+        const cached = store.getCustomerGeo(customer.id);
+        result = {
+          countryInfo,
+          geo: buildCustomerGeoView(customer, countryInfo, cached),
+          resolvedNow: false,
+        };
+      }
+
+      res.json({
+        customer: {
+          ...customer,
+          country_code: result.countryInfo.country_code,
+          country_name: result.countryInfo.country_code !== 'UNKNOWN' ? result.countryInfo.country_name : '',
+          flag: result.countryInfo.flag,
+        },
+        geo: result.geo,
+        externalMapLinks: result.geo.externalMapLinks,
+        resolvedNow: result.resolvedNow,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/customers/:id/location/geocode', requireAuth, async (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const query = String(req.body?.query || '').trim();
+      const result = await resolveAndSaveCustomerGeo(customer, {
+        customQuery: query,
+        force: true,
+      });
+      res.json({
+        ok: true,
+        customer: {
+          ...customer,
+          country_code: result.countryInfo.country_code,
+          country_name: result.countryInfo.country_code !== 'UNKNOWN' ? result.countryInfo.country_name : '',
+          flag: result.countryInfo.flag,
+        },
+        geo: result.geo,
+        externalMapLinks: result.geo.externalMapLinks,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/customers/:id/location', requireAuth, (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      const { lat, lng, formatted_address = '' } = req.body || {};
+      const analysis = analysisStore.getCustomer(customer.id) || null;
+      const override = store.getCountryOverridesMap().get(Number(customer.id)) || null;
+      const countryInfo = inferCustomerCountry(customer, analysis, override);
+      const saved = store.saveCustomerGeo(customer.id, {
+        address_input: customer.address || '',
+        address_hash: computeAddressHash(customer, countryInfo),
+        query_used: customer.address || 'manual',
+        formatted_address: String(formatted_address || customer.address || '手动校准坐标').trim(),
+        lat: Number(lat),
+        lng: Number(lng),
+        precision: 'manual',
+        source: 'manual',
+      });
+      const geo = buildCustomerGeoView(customer, countryInfo, saved);
+      res.json({
+        ok: true,
+        customer: {
+          ...customer,
+          country_code: countryInfo.country_code,
+          country_name: countryInfo.country_code !== 'UNKNOWN' ? countryInfo.country_name : '',
+          flag: countryInfo.flag,
+        },
+        geo,
+        externalMapLinks: geo.externalMapLinks,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/customers/:id/location', requireAuth, (req, res) => {
+    try {
+      const customer = crmReader.getCustomer(req.params.id);
+      if (!customer) return res.status(404).json({ error: '客户不存在' });
+      store.deleteCustomerGeo(customer.id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/map/geocode-batch', requireAuth, async (req, res) => {
+    try {
+      const { customerIds = [], force = false } = req.body || {};
+      let targets = [];
+      if (Array.isArray(customerIds) && customerIds.length) {
+        targets = crmReader.getCustomersByIds(customerIds);
+      } else {
+        targets = crmReader.listCustomers({ limit: 5000 });
+      }
+
+      const geoMap = store.listCustomerGeosMap();
+      const overridesMap = store.getCountryOverridesMap();
+      const analyzedRows = analysisStore.listCustomers({ limit: 5000 });
+      const analysisMap = new Map(analyzedRows.map((a) => [Number(a.customer_id), a]));
+
+      let resolvedCount = 0;
+      let exactCount = 0;
+      let cityCount = 0;
+      let countryCount = 0;
+      let failedCount = 0;
+      const results = [];
+
+      const needDelay = geocodeImpl === resolveCustomerGeoLocation;
+
+      for (const c of targets) {
+        const existing = geoMap.get(Number(c.id)) || null;
+        const analysis = analysisMap.get(Number(c.id)) || null;
+        const override = overridesMap.get(Number(c.id)) || null;
+        const countryInfo = inferCustomerCountry(c, analysis, override);
+        const addrHash = computeAddressHash(c, countryInfo);
+
+        if (
+          !force &&
+          existing &&
+          (existing.precision === 'manual' || existing.address_hash === addrHash)
+        ) {
+          continue;
+        }
+
+        try {
+          const out = await resolveAndSaveCustomerGeo(c, { force: Boolean(force) });
+          if (out.geo.precision === 'exact' || out.geo.precision === 'manual') exactCount += 1;
+          else if (out.geo.precision === 'city') cityCount += 1;
+          else if (out.geo.precision === 'country_center') countryCount += 1;
+          if (out.geo.precision !== 'unresolved') resolvedCount += 1;
+          results.push({ id: c.id, company: c.company, precision: out.geo.precision, lat: out.geo.lat, lng: out.geo.lng });
+        } catch {
+          failedCount += 1;
+        }
+
+        if (needDelay) {
+          await sleep(220);
+        }
+      }
+
+      res.json({
+        ok: true,
+        totalProcessed: results.length,
+        resolvedCount,
+        exactCount,
+        cityCount,
+        countryCount,
+        failedCount,
+        results,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
     }
   });
 

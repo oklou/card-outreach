@@ -931,3 +931,117 @@ label {
   padding: 4px 6px;
   font-size: 0.8rem;
 }
+
+/* Company Location Map Styles */
+.map-workspace {
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.map-list-panel {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 670px;
+}
+.map-list-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #f8fafc;
+}
+.map-customer-list {
+  overflow-y: auto;
+  flex: 1;
+}
+.map-list-item {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.map-list-item:hover {
+  background: #f8fafc;
+}
+.map-list-item.active {
+  background: #f0fdfa;
+  border-left: 4px solid var(--primary);
+  padding-left: 10px;
+}
+.map-canvas-card {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#company-world-map {
+  width: 100%;
+  height: 600px;
+  min-height: 440px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #e2e8f0;
+  z-index: 1;
+}
+#single-company-map {
+  width: 100%;
+  height: 360px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #e2e8f0;
+  z-index: 1;
+}
+.map-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+.legend-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.legend-dot.exact { background: #059669; }
+.legend-dot.city { background: #2563eb; }
+.legend-dot.country { background: #d97706; }
+
+.custom-map-pin {
+  background: transparent;
+  border: none;
+}
+.map-pin-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.4);
+  transition: transform 0.15s;
+}
+.map-pin-dot.exact { background: #059669; }
+.map-pin-dot.city { background: #2563eb; }
+.map-pin-dot.country { background: #d97706; }
+.map-pin-dot.active {
+  transform: scale(1.35);
+  box-shadow: 0 0 0 4px rgba(15, 118, 110, 0.28);
+}
+
+@media (max-width: 980px) {
+  .map-workspace {
+    grid-template-columns: 1fr;
+  }
+  .map-list-panel {
+    max-height: 320px;
+  }
+  #company-world-map {
+    height: 440px;
+  }
+}

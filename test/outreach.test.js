@@ -15,6 +15,11 @@ import {
   discoverSocialAccountsForCustomer,
   extractSocialUrlsFromHtml,
 } from '../src/social-finder.js';
+import {
+  buildAddressCandidates,
+  buildExternalMapLinks,
+  resolveCustomerGeoLocation,
+} from '../src/geocoder.js';
 
 function createMockCrmDb(dbPath) {
   const db = new Database(dbPath);
@@ -1518,6 +1523,166 @@ test('Selected customer AI analysis searches social media pages and saves verifi
     const anJson = await anRes.json();
     assert.ok(anJson.runs.length >= 1);
     assert.ok(anJson.runs[0].notes.includes('社媒'));
+  } finally {
+    server.close();
+    store.close();
+    analysisStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Company location geocoding caches coordinates, serves map endpoints, and supports manual overrides', async () => {
+  // Verify pure address candidate extraction & offline country fallback
+  const candidates = buildAddressCandidates(
+    { address: '1200 Smith St, Suite 400, Houston, TX 77002', company: 'Apex Flow' },
+    { country_code: 'US', country_name: '美国' }
+  );
+  assert.ok(candidates.some((c) => c.query.includes('1200 Smith St') && c.precision === 'exact'));
+  assert.ok(candidates.some((c) => c.query === '1200 Smith St, Houston, TX 77002, United States' && c.precision === 'exact'));
+  assert.ok(candidates.some((c) => c.precision === 'city'));
+
+  const offlineFallback = await resolveCustomerGeoLocation(
+    { address: '', company: 'Munich Pipe GmbH' },
+    { countryInfo: { country_code: 'DE', country_name: '德国' }, allowNetwork: false }
+  );
+  assert.equal(offlineFallback.precision, 'country_center');
+  assert.equal(offlineFallback.source, 'country_fallback');
+  assert.ok(Math.abs(offlineFallback.lat - 51.1657) < 0.01);
+
+  const mockLinks = buildExternalMapLinks(
+    { company: 'Munich Pipe GmbH', address: 'Munich, Germany' },
+    { lat: 48.1351, lng: 11.582, precision: 'exact' },
+    { country_code: 'DE', country_name: '德国' }
+  );
+  assert.match(mockLinks.googleMaps, /google\.com\/maps/);
+  assert.match(mockLinks.openStreetMap, /mlat=48\.135100/);
+  assert.match(mockLinks.amap, /ditu\.amap\.com/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'card-outreach-map-'));
+  const crmDbPath = path.join(tmpDir, 'crm.db');
+  createMockCrmDb(crmDbPath);
+
+  const geocodeCalls = [];
+  const { app, store, analysisStore } = createApp({
+    dataDir: path.join(tmpDir, 'data'),
+    attachmentsDir: path.join(tmpDir, 'attachments'),
+    defaultCrmDbPath: crmDbPath,
+    geocodeImpl: async (customer, { customQuery = '' } = {}) => {
+      geocodeCalls.push({ id: customer.id, customQuery });
+      if (customQuery) {
+        return {
+          lat: 29.7604,
+          lng: -95.3698,
+          formatted_address: `Matched Custom: ${customQuery}`,
+          query_used: customQuery,
+          precision: 'exact',
+          source: 'nominatim',
+        };
+      }
+      return {
+        lat: 48.1351 + customer.id * 0.01,
+        lng: 11.582 + customer.id * 0.01,
+        formatted_address: `${customer.address || customer.company} (Mock Geocoded)`,
+        query_used: customer.address || customer.company,
+        precision: customer.address ? 'exact' : 'city',
+        source: 'nominatim',
+      };
+    },
+  });
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Leaflet static bundle must be served cleanly
+    const leafletJsRes = await fetch(`${baseUrl}/vendor/leaflet/leaflet.js`);
+    assert.equal(leafletJsRes.status, 200);
+    const leafletCssRes = await fetch(`${baseUrl}/vendor/leaflet/leaflet.css`);
+    assert.equal(leafletCssRes.status, 200);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kanranhu@zep-tech.net', password: '62790100' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+
+    const mapInitRes = await fetch(`${baseUrl}/api/map/customers`, { headers });
+    assert.equal(mapInitRes.status, 200);
+    const mapInitJson = await mapInitRes.json();
+    assert.ok(mapInitJson.items.length >= 2);
+    const c1 = mapInitJson.items.find((x) => Boolean(x.address)) || mapInitJson.items[0];
+    const c2 = mapInitJson.items.find((x) => x.id !== c1.id);
+    assert.ok(c1.address);
+
+    // First location resolve hits geocodeImpl and persists to cache
+    const loc1Res = await fetch(`${baseUrl}/api/customers/${c1.id}/location?resolve=1`, { headers });
+    assert.equal(loc1Res.status, 200);
+    const loc1Json = await loc1Res.json();
+    assert.equal(loc1Json.resolvedNow, true);
+    assert.equal(loc1Json.geo.precision, 'exact');
+    assert.match(loc1Json.externalMapLinks.googleMaps, /google\.com\/maps/);
+    assert.equal(geocodeCalls.length, 1);
+
+    // Second fetch reads cache without calling geocodeImpl again
+    const loc1CachedRes = await fetch(`${baseUrl}/api/customers/${c1.id}/location?resolve=1`, { headers });
+    assert.equal(loc1CachedRes.status, 200);
+    const loc1CachedJson = await loc1CachedRes.json();
+    assert.equal(loc1CachedJson.resolvedNow, false);
+    assert.equal(geocodeCalls.length, 1);
+
+    // Custom address re-geocode updates pin
+    const reGeoRes = await fetch(`${baseUrl}/api/customers/${c1.id}/location/geocode`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ query: 'Houston City Hall, Houston, TX' }),
+    });
+    assert.equal(reGeoRes.status, 200);
+    const reGeoJson = await reGeoRes.json();
+    assert.equal(reGeoJson.geo.lat, 29.7604);
+    assert.match(reGeoJson.geo.formatted_address, /Houston City Hall/);
+
+    // Manual coordinate pin calibration on c2
+    const manualRes = await fetch(`${baseUrl}/api/customers/${c2.id}/location`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ lat: 52.52, lng: 13.405, formatted_address: 'Manual Berlin Office' }),
+    });
+    assert.equal(manualRes.status, 200);
+    const manualJson = await manualRes.json();
+    assert.equal(manualJson.geo.precision, 'manual');
+    assert.equal(manualJson.geo.source, 'manual');
+    assert.equal(manualJson.geo.lat, 52.52);
+
+    // Batch geocode processes uncached leads and preserves manual calibration on c2
+    const batchRes = await fetch(`${baseUrl}/api/map/geocode-batch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ force: false }),
+    });
+    assert.equal(batchRes.status, 200);
+    const batchJson = await batchRes.json();
+    assert.equal(batchJson.ok, true);
+    assert.equal(batchJson.failedCount, 0);
+    assert.ok(batchJson.resolvedCount >= 1);
+
+    // c2 still retains manual pin
+    const mapAfterRes = await fetch(`${baseUrl}/api/map/customers?precision=precise`, { headers });
+    assert.equal(mapAfterRes.status, 200);
+    const mapAfterJson = await mapAfterRes.json();
+    const c2Updated = mapAfterJson.items.find((x) => x.id === c2.id);
+    assert.ok(c2Updated);
+    assert.equal(c2Updated.geo.precision, 'manual');
+    assert.equal(c2Updated.geo.lat, 52.52);
+
+    // Analysis API also carries cached geo info
+    const anAfter = await (await fetch(`${baseUrl}/api/analysis`, { headers })).json();
+    const anC2 = anAfter.items.find((x) => Number(x.customer_id) === c2.id);
+    assert.ok(anC2);
+    assert.equal(anC2.geo.precision, 'manual');
+    assert.equal(anC2.geo.lat, 52.52);
   } finally {
     server.close();
     store.close();

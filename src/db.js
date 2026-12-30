@@ -734,6 +734,19 @@ export function initOutreachDatabase(dbPath) {
     );
     CREATE INDEX IF NOT EXISTS idx_social_links_customer ON customer_social_links(customer_id);
 
+    CREATE TABLE IF NOT EXISTS customer_geo_locations (
+      customer_id INTEGER PRIMARY KEY,
+      address_input TEXT DEFAULT '',
+      address_hash TEXT DEFAULT '',
+      query_used TEXT DEFAULT '',
+      formatted_address TEXT DEFAULT '',
+      lat REAL,
+      lng REAL,
+      precision TEXT DEFAULT 'unknown',
+      source TEXT DEFAULT 'auto',
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
     CREATE TABLE IF NOT EXISTS attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       original_name TEXT NOT NULL,
@@ -2487,6 +2500,81 @@ export class OutreachStore {
     const info = customerId
       ? this.db.prepare('DELETE FROM customer_social_links WHERE id = ? AND customer_id = ?').run(id, Number(customerId))
       : this.db.prepare('DELETE FROM customer_social_links WHERE id = ?').run(id);
+    return info.changes > 0;
+  }
+
+  // --- Customer Geolocation Cache (公司地址地图定位) ---
+  getCustomerGeo(customerId) {
+    return (
+      this.db.prepare('SELECT * FROM customer_geo_locations WHERE customer_id = ?').get(Number(customerId)) || null
+    );
+  }
+
+  listCustomerGeosMap() {
+    const rows = this.db.prepare('SELECT * FROM customer_geo_locations').all();
+    const map = new Map();
+    for (const r of rows) {
+      map.set(Number(r.customer_id), r);
+    }
+    return map;
+  }
+
+  saveCustomerGeo(
+    customerId,
+    {
+      address_input = '',
+      address_hash = '',
+      query_used = '',
+      formatted_address = '',
+      lat,
+      lng,
+      precision = 'exact',
+      source = 'nominatim',
+    } = {}
+  ) {
+    const cid = Number(customerId);
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (!cid || !Number.isFinite(numLat) || !Number.isFinite(numLng)) {
+      throw new Error('无效的客户 ID 或经纬度坐标');
+    }
+    if (numLat < -90 || numLat > 90 || numLng < -180 || numLng > 180) {
+      throw new Error('经纬度超出有效范围（纬度 -90~90，经度 -180~180）');
+    }
+    this.db
+      .prepare(`
+        INSERT INTO customer_geo_locations (
+          customer_id, address_input, address_hash, query_used, formatted_address,
+          lat, lng, precision, source, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+        ON CONFLICT(customer_id) DO UPDATE SET
+          address_input = excluded.address_input,
+          address_hash = excluded.address_hash,
+          query_used = excluded.query_used,
+          formatted_address = excluded.formatted_address,
+          lat = excluded.lat,
+          lng = excluded.lng,
+          precision = excluded.precision,
+          source = excluded.source,
+          updated_at = datetime('now', 'localtime')
+      `)
+      .run(
+        cid,
+        String(address_input || '').trim(),
+        String(address_hash || '').trim(),
+        String(query_used || '').trim(),
+        String(formatted_address || '').trim(),
+        numLat,
+        numLng,
+        String(precision || 'exact').trim(),
+        String(source || 'nominatim').trim()
+      );
+    return this.getCustomerGeo(cid);
+  }
+
+  deleteCustomerGeo(customerId) {
+    const info = this.db.prepare('DELETE FROM customer_geo_locations WHERE customer_id = ?').run(Number(customerId));
     return info.changes > 0;
   }
 }

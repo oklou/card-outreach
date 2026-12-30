@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f766e" />
   <title>CardOutreach · 智能客户分析与多邮箱开发信平台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261129" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261230" />
 </head>
 <body>
   <!-- Login Screen (模仿 CardCRM) -->
@@ -47,6 +48,10 @@
         <button class="nav-item" data-tab="outreach">
           <span>🎯</span><span>开发信发送</span>
           <span class="badge" id="nav-cust-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="map">
+          <span>🗺️</span><span>客户公司地图</span>
+          <span class="badge" id="nav-map-count">0</span>
         </button>
         <button class="nav-item" data-tab="followups">
           <span>🔁</span><span>客户跟进与追踪</span>
@@ -1143,12 +1148,91 @@
             </div>
           </div>
         </section>
+
+        <!-- TAB: COMPANY MAP -->
+        <section class="tab-panel" id="tab-map">
+          <div class="page-head">
+            <div>
+              <h1>客户公司地理分布地图</h1>
+              <p class="muted">根据 CRM 联系人公司地址自动解析地理坐标，全局查看客户分布与单个公司精确位置</p>
+            </div>
+            <div class="head-actions">
+              <select id="map-tile-select" title="切换地图底图源">
+                <option value="arcgis">🗺️ ArcGIS 全球街道图 (推荐)</option>
+                <option value="osm">🌍 OpenStreetMap 标准图</option>
+                <option value="carto">🧭 Carto Voyager 国际图</option>
+                <option value="amap">🇨🇳 高德中文底图 (国内高速)</option>
+              </select>
+              <button class="btn btn-outline" id="map-refresh-btn">🔄 刷新地图</button>
+              <button class="btn btn-primary" id="map-batch-geocode-btn">🪄 批量解析全部公司地址</button>
+            </div>
+          </div>
+
+          <div class="summary-strip" id="map-summary-strip">
+            <span class="stat-pill">总客户：<strong id="map-stat-total">0</strong></span>
+            <span class="stat-pill">含地址资料：<strong id="map-stat-addr">0</strong></span>
+            <span class="stat-pill" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;">✅ 精确/校准定位：<strong id="map-stat-exact">0</strong></span>
+            <span class="stat-pill" style="background:#eff6ff;border-color:#bfdbfe;color:#1e40af;">🏙️ 城市定位：<strong id="map-stat-city">0</strong></span>
+            <span class="stat-pill" style="background:#fffbeb;border-color:#fde68a;color:#92400e;">🌍 国家参考定位：<strong id="map-stat-country">0</strong></span>
+          </div>
+
+          <div class="card filter-card">
+            <div class="filter-grid" style="grid-template-columns:1.5fr 1fr 1fr 1fr 1fr auto;">
+              <input type="search" id="map-filter-q" placeholder="搜索公司、联系人、地址、国家..." />
+              <select id="map-filter-country">
+                <option value="">全部国家</option>
+              </select>
+              <select id="map-filter-region">
+                <option value="">全部区域</option>
+                <option value="US">US</option>
+                <option value="EU">EU</option>
+                <option value="US & EU">US & EU</option>
+                <option value="Global">Global</option>
+              </select>
+              <select id="map-filter-intent">
+                <option value="">全部意向等级</option>
+                <option value="A">A 类高意向</option>
+                <option value="B">B 类中意向</option>
+                <option value="C">C 类待培育</option>
+              </select>
+              <select id="map-filter-precision">
+                <option value="">全部定位精度</option>
+                <option value="precise">仅看精确/手工坐标</option>
+                <option value="city">城市级定位</option>
+                <option value="country_center">国家参考定位</option>
+                <option value="unresolved">未定位</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-outline hidden" id="map-reset-filters-btn">重置</button>
+            </div>
+          </div>
+
+          <div class="map-workspace">
+            <div class="card map-list-panel">
+              <div class="map-list-head">
+                <strong>公司地址列表 (<span id="map-list-count">0</span>)</strong>
+                <span class="muted small">点击公司定位居中</span>
+              </div>
+              <div class="map-customer-list" id="map-customer-list"></div>
+            </div>
+
+            <div class="card map-canvas-card">
+              <div id="company-world-map"></div>
+              <div class="map-legend">
+                <span><i class="legend-dot exact"></i>精确/手工位置</span>
+                <span><i class="legend-dot city"></i>城市位置</span>
+                <span><i class="legend-dot country"></i>国家中心参考</span>
+                <span class="muted small" style="margin-left:auto;">如底图加载缓慢，请在右上角切换底图源（ArcGIS / 高德 / Carto / OSM）</span>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
 
     <nav class="mobile-nav">
       <button class="mobile-nav-item active" data-tab="analysis">🧠<span>分析库</span></button>
       <button class="mobile-nav-item" data-tab="outreach">🎯<span>发送</span></button>
+      <button class="mobile-nav-item" data-tab="map">🗺️<span>地图</span></button>
       <button class="mobile-nav-item" data-tab="holiday">🎉<span>节假日</span></button>
       <button class="mobile-nav-item" data-tab="events">🎪<span>展会</span></button>
       <button class="mobile-nav-item" data-tab="followups">🔁<span>跟进</span></button>
@@ -1565,7 +1649,51 @@
     </div>
   </div>
 
+  <!-- Single Customer Company Location Map Modal -->
+  <div class="modal-backdrop hidden" id="map-modal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="map-modal-title">📍 客户公司地图定位</h3>
+          <div class="muted small" id="map-modal-sub"></div>
+        </div>
+        <button class="btn-icon" id="close-map-modal-btn">✕</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="match-banner" id="map-modal-banner"></div>
+
+        <div class="inline-input" style="gap:8px;flex-wrap:wrap;">
+          <input type="text" id="map-modal-query" placeholder="输入或优化地址关键字重新定位（如：街道, 城市, 国家）" style="flex:1;min-width:220px;" />
+          <button type="button" class="btn btn-sm btn-primary" id="map-modal-regeocode-btn">🔎 按此地址定位</button>
+          <button type="button" class="btn btn-sm btn-outline" id="map-modal-pick-btn">📌 点击/拖拽图钉校准</button>
+          <select id="map-modal-tile-select" style="width:auto;min-width:150px;" title="切换地图底图">
+            <option value="arcgis">ArcGIS 街道图</option>
+            <option value="osm">OpenStreetMap</option>
+            <option value="carto">Carto Voyager</option>
+            <option value="amap">高德中文地图</option>
+          </select>
+        </div>
+
+        <div id="single-company-map"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div id="map-modal-coords" class="muted small"></div>
+          <div id="map-modal-external-links" class="btn-row"></div>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;">
+        <div class="btn-row">
+          <button type="button" class="btn btn-outline" id="map-modal-goto-world-btn">🗺️ 在全局地图中查看</button>
+          <button type="button" class="btn btn-outline" id="map-modal-social-btn">🔗 搜社媒</button>
+          <button type="button" class="btn btn-primary" id="map-modal-send-btn">✉️ 预览并发送开发信</button>
+        </div>
+        <button type="button" class="btn btn-outline" id="map-modal-done-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-container" id="toast-container"></div>
-  <script src="/app.js?v=20261223"></script>
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/app.js?v=20261230"></script>
 </body>
 </html>

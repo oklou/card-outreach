@@ -34,6 +34,19 @@ const state = {
   },
   holidayPreviewTimer: null,
   activeSocialCustomerId: null,
+  activeMapCustomerId: null,
+  mapItems: [],
+  mapStats: null,
+  mapTileProvider: 'arcgis',
+  worldMap: null,
+  worldMapTileLayer: null,
+  worldMapMarkersLayer: null,
+  worldMapMarkersById: new Map(),
+  singleMap: null,
+  singleMapTileLayer: null,
+  singleMapMarker: null,
+  singleMapPickMode: false,
+  tileErrorToastShown: false,
   facets: { countries: [], companies: [], websites: [], creators: [], dates: [] },
 };
 
@@ -202,6 +215,7 @@ function switchTab(tabName) {
   const titles = {
     analysis: '客户分析库',
     outreach: '开发信发送',
+    map: '客户公司地图',
     followups: '定时跟踪回复',
     holiday: '节假日群发',
     events: '展会与拜访邀请',
@@ -214,6 +228,11 @@ function switchTab(tabName) {
 
   if (tabName === 'analysis') loadAnalysis();
   if (tabName === 'outreach') loadCustomers();
+  if (tabName === 'map') {
+    loadMapCustomers().then(() => {
+      setTimeout(() => state.worldMap?.invalidateSize?.(), 80);
+    });
+  }
   if (tabName === 'followups') loadFollowups();
   if (tabName === 'holiday') loadHolidayOverview('holiday');
   if (tabName === 'events') loadHolidayOverview('event');
@@ -275,6 +294,7 @@ async function loadMeta() {
   $('nav-tpl-count').textContent = meta.stats.totalTemplates || 0;
   $('nav-sender-count').textContent = state.senders.filter((s) => s.is_active).length;
   $('nav-analysis-count').textContent = meta.analysisStats?.total || 0;
+  if ($('nav-map-count')) $('nav-map-count').textContent = crm.totalCustomers || 0;
   if ($('nav-holiday-count')) $('nav-holiday-count').textContent = crm.totalCustomers || 0;
   if ($('nav-events-count')) $('nav-events-count').textContent = crm.totalCustomers || 0;
   const fuStats = meta.followupStats || {};
@@ -319,6 +339,7 @@ function populateFacetSelects(facets = {}) {
   fillSelectFacet($('holiday-filter-company'), '全部公司', companies);
   fillSelectFacet($('holiday-filter-created-by'), '全部添加人', creators);
   fillSelectFacet($('holiday-filter-created-date'), '全部添加日期', dates);
+  fillSelectFacet($('map-filter-country'), '全部国家', countries);
 
   updateResetFilterButtons();
 }
@@ -331,6 +352,10 @@ function updateResetFilterButtons() {
   const outActive = ['filter-q', 'filter-contact-type', 'filter-product', 'filter-region', 'filter-intent', 'filter-sender', 'filter-email', 'filter-send-status', 'filter-country', 'filter-website', 'filter-company', 'filter-created-by', 'filter-created-date']
     .some((id) => Boolean($(id)?.value));
   $('outreach-reset-filters-btn')?.classList.toggle('hidden', !outActive);
+
+  const mapActive = ['map-filter-q', 'map-filter-country', 'map-filter-region', 'map-filter-intent', 'map-filter-precision']
+    .some((id) => Boolean($(id)?.value));
+  $('map-reset-filters-btn')?.classList.toggle('hidden', !mapActive);
 
   const holActive = ['holiday-filter-q', 'holiday-filter-website', 'holiday-filter-company', 'holiday-filter-created-by', 'holiday-filter-created-date']
     .some((id) => Boolean($(id)?.value));
@@ -549,6 +574,7 @@ function renderAnalysisList() {
             <div class="btn-row">
               <button class="btn btn-sm btn-outline an-reanalyze-btn" data-id="${item.customer_id}">✨ AI重分析+搜社媒</button>
               <button class="btn btn-sm btn-outline an-edit-btn" data-id="${item.customer_id}">✏️ 编辑安排</button>
+              <button class="btn btn-sm btn-outline open-map-btn" data-id="${item.customer_id}">📍 公司地图</button>
               <button class="btn btn-sm btn-outline open-social-btn" data-id="${item.customer_id}">🔗 搜社媒/加好友</button>
               <button class="btn btn-sm btn-primary an-send-btn" data-id="${item.customer_id}">✉️ 预览并发送</button>
             </div>
@@ -559,6 +585,7 @@ function renderAnalysisList() {
               <div class="bold" style="margin-bottom:4px;">📇 CRM 原始资料 & 备注</div>
               <div><strong>公司/职位：</strong>${escapeHtml([item.company, item.title].filter(Boolean).join(' · ') || '无')}</div>
               <div><strong>国家/网站：</strong>${escapeHtml([item.country_name ? `${item.flag || ''} ${item.country_name}`.trim() : '', item.website_domain || item.website].filter(Boolean).join(' · ') || '无')}</div>
+              <div><strong>公司地址：</strong>${escapeHtml(item.address || '未填写')}</div>
               <div><strong>邮箱：</strong>${escapeHtml(item.email || '无')}</div>
               <div><strong>CRM 产品：</strong>${escapeHtml(item.needed_product || '未填写')}</div>
               <div><strong>添加人/日期：</strong>${escapeHtml([item.created_by, String(item.created_at || '').slice(0, 10)].filter(Boolean).join(' · ') || '无')}</div>
@@ -631,6 +658,10 @@ function renderAnalysisList() {
 
   list.querySelectorAll('.open-social-btn').forEach((btn) => {
     btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
+  });
+
+  list.querySelectorAll('.open-map-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openCustomerMapModal(Number(btn.dataset.id)));
   });
 
   updateAnalysisSelectionUI();
@@ -833,6 +864,7 @@ function renderCustomers() {
               ${c.created_by ? `<span>👤 ${escapeHtml(c.created_by)}</span>` : ''}
               ${c.created_at ? `<span>📅 ${escapeHtml(String(c.created_at).slice(0, 10))}</span>` : ''}
             </div>
+            ${c.address ? `<div class="cust-sub">📍 ${escapeHtml(c.address)}</div>` : ''}
             ${analysis?.ai_summary ? `<div class="cust-sub" style="color:#0f766e;">${escapeHtml(analysis.ai_summary)}</div>` : ''}
             <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">${prodTags}</div>
             <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">${renderInlineSocialBadges(c.direct_social, c.id)}</div>
@@ -845,6 +877,9 @@ function renderCustomers() {
           <div class="btn-row" style="flex-direction:column;align-items:stretch;">
             <button class="btn btn-sm btn-primary preview-send-btn" data-id="${c.id}">
               ✉️ 预览并发送
+            </button>
+            <button class="btn btn-sm btn-outline open-map-btn" data-id="${c.id}">
+              📍 公司地图
             </button>
             <button class="btn btn-sm btn-outline open-social-btn" data-id="${c.id}">
               🔗 搜社媒/加好友
@@ -870,6 +905,10 @@ function renderCustomers() {
 
   container.querySelectorAll('.open-social-btn').forEach((btn) => {
     btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
+  });
+
+  container.querySelectorAll('.open-map-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openCustomerMapModal(Number(btn.dataset.id)));
   });
 
   updateSelectionUI();
@@ -4022,6 +4061,7 @@ function renderHolidayCustomerList() {
             ${c.has_email ? escapeHtml(c.email) : '<span class="tag fail">无邮箱</span>'}
             <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
               ${c.last_outreach_at ? `<span class="muted" style="font-size:0.72rem;">已发开发信</span>` : ''}
+              <button type="button" class="btn btn-sm btn-outline open-map-btn" data-id="${c.id}" style="padding:1px 6px;font-size:0.72rem;">📍 地图</button>
               <button type="button" class="btn btn-sm btn-outline open-social-btn" data-id="${c.id}" style="padding:1px 6px;font-size:0.72rem;">🔗 搜社媒</button>
             </div>
           </div>
@@ -4079,6 +4119,10 @@ function renderHolidayCustomerList() {
 
   box.querySelectorAll('.open-social-btn').forEach((btn) => {
     btn.addEventListener('click', () => openSocialModal(Number(btn.dataset.id)));
+  });
+
+  box.querySelectorAll('.open-map-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openCustomerMapModal(Number(btn.dataset.id)));
   });
 
   updateHolidaySelectedCounters();
@@ -4537,6 +4581,7 @@ function bindHolidayEvents() {
   });
 
   bindSocialModalEvents();
+  bindMapEvents();
 }
 
 // --- SOCIAL MEDIA DISCOVERY & QUICK-CONNECT MODAL ---
@@ -4703,6 +4748,502 @@ function bindSocialModalEvents() {
     } catch (err) {
       showToast(err.message, 'error');
     }
+  });
+}
+
+// --- COMPANY GEOLOCATION & INTERACTIVE MAP ---
+const MAP_TILE_PROVIDERS = {
+  arcgis: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    options: { attribution: 'Tiles © Esri' },
+  },
+  osm: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{y}/{x}.png',
+    options: { attribution: '© OpenStreetMap contributors' },
+  },
+  carto: {
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{y}/{x}{r}.png',
+    options: { attribution: '© OpenStreetMap, © CARTO' },
+  },
+  amap: {
+    url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+    options: { subdomains: '1234', attribution: '© 高德地图' },
+  },
+};
+
+function createLeafletTileLayer(providerKey = 'arcgis') {
+  const cfg = MAP_TILE_PROVIDERS[providerKey] || MAP_TILE_PROVIDERS.arcgis;
+  const layer = window.L.tileLayer(cfg.url, {
+    maxZoom: 19,
+    ...(cfg.options || {}),
+  });
+  let errCount = 0;
+  layer.on('tileerror', () => {
+    errCount += 1;
+    if (errCount === 3 && !state.tileErrorToastShown) {
+      state.tileErrorToastShown = true;
+      showToast('当前地图底图加载较慢，可在上方下拉框切换 ArcGIS / 高德中文 / Carto 底图', 'info');
+    }
+  });
+  return layer;
+}
+
+function getPrecisionMeta(precision = '') {
+  if (precision === 'exact') return { cls: 'exact', tagCls: 'sent', text: '✅ 精确地址定位', zoom: 15 };
+  if (precision === 'manual') return { cls: 'exact', tagCls: 'sent', text: '📌 手动校准坐标', zoom: 16 };
+  if (precision === 'city') return { cls: 'city', tagCls: 'type', text: '🏙️ 城市级定位', zoom: 11 };
+  if (precision === 'country_center') return { cls: 'country', tagCls: 'sim', text: '🌍 国家参考定位', zoom: 5 };
+  return { cls: 'none', tagCls: 'fail', text: '⚠️ 未定位', zoom: 2 };
+}
+
+function createPinIcon(precision, active = false) {
+  const meta = getPrecisionMeta(precision);
+  return window.L.divIcon({
+    className: 'custom-map-pin',
+    html: `<div class="map-pin-dot ${meta.cls} ${active ? 'active' : ''}"></div>`,
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+    popupAnchor: [0, -10],
+  });
+}
+
+function applyMapTileProvider(providerKey) {
+  state.mapTileProvider = providerKey || 'arcgis';
+  if ($('map-tile-select')) $('map-tile-select').value = state.mapTileProvider;
+  if ($('map-modal-tile-select')) $('map-modal-tile-select').value = state.mapTileProvider;
+  state.tileErrorToastShown = false;
+
+  if (state.worldMap && window.L) {
+    if (state.worldMapTileLayer) state.worldMap.removeLayer(state.worldMapTileLayer);
+    state.worldMapTileLayer = createLeafletTileLayer(state.mapTileProvider).addTo(state.worldMap);
+  }
+  if (state.singleMap && window.L) {
+    if (state.singleMapTileLayer) state.singleMap.removeLayer(state.singleMapTileLayer);
+    state.singleMapTileLayer = createLeafletTileLayer(state.mapTileProvider).addTo(state.singleMap);
+  }
+}
+
+function ensureWorldMap() {
+  if (!window.L) {
+    $('company-world-map').innerHTML =
+      '<div class="muted" style="padding:36px;text-align:center;">未能加载地图组件（Leaflet），请刷新页面或检查静态资源。</div>';
+    return null;
+  }
+  if (!state.worldMap) {
+    state.worldMap = window.L.map('company-world-map', {
+      worldCopyJump: true,
+      center: [28, 12],
+      zoom: 2,
+    });
+    state.worldMapTileLayer = createLeafletTileLayer(state.mapTileProvider).addTo(state.worldMap);
+    state.worldMapMarkersLayer = window.L.layerGroup().addTo(state.worldMap);
+
+    state.worldMap.on('popupopen', (ev) => {
+      const el = ev.popup?.getElement?.();
+      if (!el) return;
+      el.querySelectorAll('.map-pop-action').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cid = Number(btn.dataset.id);
+          const act = btn.dataset.action;
+          if (act === 'detail') openCustomerMapModal(cid);
+          if (act === 'social') openSocialModal(cid);
+          if (act === 'send') openComposeModal(cid);
+        });
+      });
+    });
+  }
+  return state.worldMap;
+}
+
+function buildMarkerPopupHtml(item) {
+  const geo = item.geo || {};
+  const pMeta = getPrecisionMeta(geo.precision);
+  return `
+    <div style="min-width:220px;max-width:280px;line-height:1.45;">
+      <div style="font-weight:700;font-size:0.95rem;">${escapeHtml(item.company || item.name || '未命名公司')}</div>
+      <div style="color:#475569;font-size:0.82rem;margin-top:2px;">
+        👤 ${escapeHtml(item.name || '联系人')}${item.title ? ` · ${escapeHtml(item.title)}` : ''}
+      </div>
+      <div style="margin:5px 0;">
+        <span class="tag ${pMeta.tagCls}">${pMeta.text}</span>
+        ${item.country_name ? `<span class="tag">${escapeHtml(item.flag || '')} ${escapeHtml(item.country_name)}</span>` : ''}
+      </div>
+      <div style="font-size:0.8rem;color:#334155;"><strong>CRM地址：</strong>${escapeHtml(item.address || '未填写')}</div>
+      ${
+        geo.formatted_address && geo.formatted_address !== item.address
+          ? `<div style="font-size:0.76rem;color:#64748b;margin-top:2px;"><strong>解析地址：</strong>${escapeHtml(geo.formatted_address)}</div>`
+          : ''
+      }
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+        <button type="button" class="btn btn-sm btn-outline map-pop-action" data-action="detail" data-id="${item.id}">🔍 精确调整</button>
+        <button type="button" class="btn btn-sm btn-outline map-pop-action" data-action="social" data-id="${item.id}">🔗 搜社媒</button>
+        <button type="button" class="btn btn-sm btn-primary map-pop-action" data-action="send" data-id="${item.id}">✉️ 发信</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderMapCustomerList() {
+  const box = $('map-customer-list');
+  if (!box) return;
+  $('map-list-count').textContent = state.mapItems.length;
+  if (!state.mapItems.length) {
+    box.innerHTML = '<div class="muted small" style="padding:24px;text-align:center;">没有符合条件的客户。</div>';
+    return;
+  }
+
+  box.innerHTML = state.mapItems
+    .map((item) => {
+      const geo = item.geo || {};
+      const pMeta = getPrecisionMeta(geo.precision);
+      const isActive = Number(state.activeMapCustomerId) === Number(item.id);
+      return `
+        <div class="map-list-item ${isActive ? 'active' : ''}" data-id="${item.id}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+            <div class="bold" style="font-size:0.9rem;">${escapeHtml(item.company || item.name || '未命名')}</div>
+            <span class="tag ${pMeta.tagCls}" style="flex-shrink:0;">${pMeta.text}</span>
+          </div>
+          <div class="muted small" style="margin-top:2px;">
+            ${escapeHtml([item.name, item.country_name ? `${item.flag || ''} ${item.country_name}`.trim() : ''].filter(Boolean).join(' · '))}
+          </div>
+          <div class="muted" style="font-size:0.78rem;margin-top:3px;word-break:break-word;">
+            📍 ${escapeHtml(item.address || geo.formatted_address || '暂无地址信息')}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  box.querySelectorAll('.map-list-item').forEach((row) => {
+    row.addEventListener('click', () => focusMapCustomer(Number(row.dataset.id)));
+  });
+}
+
+function renderWorldMapMarkers({ focusCustomerId = null } = {}) {
+  const map = ensureWorldMap();
+  if (!map || !state.worldMapMarkersLayer) return;
+  state.worldMapMarkersLayer.clearLayers();
+  state.worldMapMarkersById.clear();
+
+  const boundsPoints = [];
+  const coordBuckets = new Map();
+
+  for (const item of state.mapItems) {
+    const geo = item.geo || {};
+    if (!Number.isFinite(Number(geo.lat)) || !Number.isFinite(Number(geo.lng))) continue;
+    let lat = Number(geo.lat);
+    let lng = Number(geo.lng);
+    const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+    const dupIdx = coordBuckets.get(key) || 0;
+    coordBuckets.set(key, dupIdx + 1);
+    if (dupIdx > 0) {
+      const angle = dupIdx * 0.95;
+      const spread = geo.precision === 'country_center' ? 0.55 : 0.0012;
+      lat += Math.sin(angle) * spread * Math.sqrt(dupIdx);
+      lng += Math.cos(angle) * spread * Math.sqrt(dupIdx);
+    }
+
+    const active = Number(focusCustomerId || state.activeMapCustomerId) === Number(item.id);
+    const marker = window.L.marker([lat, lng], {
+      icon: createPinIcon(geo.precision, active),
+      title: `${item.company || item.name}`,
+    }).bindPopup(buildMarkerPopupHtml(item), { maxWidth: 300 });
+
+    marker.on('click', () => {
+      state.activeMapCustomerId = Number(item.id);
+      renderMapCustomerList();
+    });
+
+    marker.addTo(state.worldMapMarkersLayer);
+    state.worldMapMarkersById.set(Number(item.id), { marker, item, lat, lng });
+    boundsPoints.push([lat, lng]);
+  }
+
+  if (focusCustomerId && state.worldMapMarkersById.has(Number(focusCustomerId))) {
+    focusMapCustomer(Number(focusCustomerId));
+  } else if (boundsPoints.length === 1) {
+    map.setView(boundsPoints[0], 11);
+  } else if (boundsPoints.length > 1) {
+    map.fitBounds(window.L.latLngBounds(boundsPoints), { padding: [36, 36], maxZoom: 12 });
+  }
+}
+
+function focusMapCustomer(customerId) {
+  const id = Number(customerId);
+  state.activeMapCustomerId = id;
+  renderMapCustomerList();
+  const entry = state.worldMapMarkersById.get(id);
+  if (!entry || !state.worldMap) {
+    openCustomerMapModal(id);
+    return;
+  }
+  const pMeta = getPrecisionMeta(entry.item.geo?.precision);
+  state.worldMap.flyTo([entry.lat, entry.lng], Math.max(state.worldMap.getZoom(), pMeta.zoom), { duration: 0.6 });
+  setTimeout(() => entry.marker.openPopup(), 350);
+}
+
+async function loadMapCustomers({ focusCustomerId = null } = {}) {
+  try {
+    const params = new URLSearchParams();
+    if ($('map-filter-q')?.value.trim()) params.set('q', $('map-filter-q').value.trim());
+    if ($('map-filter-country')?.value) params.set('country', $('map-filter-country').value);
+    if ($('map-filter-region')?.value) params.set('market_region', $('map-filter-region').value);
+    if ($('map-filter-intent')?.value) params.set('intent_level', $('map-filter-intent').value);
+    if ($('map-filter-precision')?.value) params.set('precision', $('map-filter-precision').value);
+    updateResetFilterButtons();
+
+    const data = await api(`/api/map/customers?${params.toString()}`);
+    state.mapItems = data.items || [];
+    state.mapStats = data.stats || {};
+    if (data.facets) populateFacetSelects(data.facets);
+
+    $('map-stat-total').textContent = state.mapStats.total || 0;
+    $('map-stat-addr').textContent = state.mapStats.withAddress || 0;
+    $('map-stat-exact').textContent = state.mapStats.exactCount || 0;
+    $('map-stat-city').textContent = state.mapStats.cityCount || 0;
+    $('map-stat-country').textContent = state.mapStats.countryCount || 0;
+    if ($('nav-map-count')) $('nav-map-count').textContent = state.mapStats.total || 0;
+
+    renderMapCustomerList();
+    renderWorldMapMarkers({ focusCustomerId });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function runBatchGeocodeMap() {
+  const btn = $('map-batch-geocode-btn');
+  btn.disabled = true;
+  btn.textContent = '⏳ 正在解析公司地址坐标...';
+  try {
+    const res = await api('/api/map/geocode-batch', {
+      method: 'POST',
+      body: { force: false },
+    });
+    await loadMapCustomers();
+    if (res.totalProcessed === 0) {
+      showToast('全部客户地址已解析过（如需单客调整可在详情中重搜或拖拽校准）', 'info');
+    } else {
+      showToast(
+        `完成 ${res.totalProcessed} 位客户地址解析：精确 ${res.exactCount}，城市 ${res.cityCount}，国家参考 ${res.countryCount}`,
+        'success'
+      );
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🪄 批量解析全部公司地址';
+  }
+}
+
+function renderSingleCompanyMapModal(payload) {
+  const c = payload.customer || {};
+  const geo = payload.geo || {};
+  const links = payload.externalMapLinks || geo.externalMapLinks || {};
+  const pMeta = getPrecisionMeta(geo.precision);
+
+  $('map-modal-title').textContent = `📍 ${c.company || c.name || '客户公司'} · 位置地图`;
+  $('map-modal-sub').textContent = [c.name, c.title, c.country_name ? `${c.flag || ''} ${c.country_name}`.trim() : '']
+    .filter(Boolean)
+    .join(' · ');
+
+  $('map-modal-banner').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+      <div>
+        <div><strong>公司名称：</strong>${escapeHtml(c.company || '未填写')} &nbsp; <strong>联系人：</strong>${escapeHtml(c.name || '未知')}</div>
+        <div style="margin-top:3px;"><strong>CRM 登记地址：</strong>${escapeHtml(c.address || '未填写')}</div>
+        ${
+          geo.formatted_address
+            ? `<div class="muted small" style="margin-top:2px;"><strong>地图匹配位置：</strong>${escapeHtml(geo.formatted_address)}</div>`
+            : ''
+        }
+      </div>
+      <span class="tag ${pMeta.tagCls}">${pMeta.text}</span>
+    </div>
+  `;
+
+  if ($('map-modal-query')) {
+    $('map-modal-query').value = geo.query_used || c.address || c.company || '';
+  }
+
+  const extBox = $('map-modal-external-links');
+  extBox.innerHTML = [
+    links.googleMaps ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(links.googleMaps)}" target="_blank" rel="noopener">Google 地图 ↗</a>` : '',
+    links.openStreetMap ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(links.openStreetMap)}" target="_blank" rel="noopener">OSM ↗</a>` : '',
+    links.bingMaps ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(links.bingMaps)}" target="_blank" rel="noopener">Bing 地图 ↗</a>` : '',
+    links.amap ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(links.amap)}" target="_blank" rel="noopener">高德地图 ↗</a>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  if (!window.L) {
+    $('single-company-map').innerHTML =
+      '<div class="muted" style="padding:28px;text-align:center;">地图组件未能加载，您仍可点击右侧外部地图链接查看。</div>';
+    return;
+  }
+
+  const hasCoords = Number.isFinite(Number(geo.lat)) && Number.isFinite(Number(geo.lng));
+  const lat = hasCoords ? Number(geo.lat) : 20;
+  const lng = hasCoords ? Number(geo.lng) : 0;
+  const zoom = hasCoords ? pMeta.zoom : 2;
+
+  $('map-modal-coords').textContent = hasCoords
+    ? `坐标：${lat.toFixed(5)}, ${lng.toFixed(5)}（${geo.source || 'auto'}）`
+    : '暂无坐标，请在上方输入地址关键字定位或点击地图手动标点';
+
+  if (!state.singleMap) {
+    state.singleMap = window.L.map('single-company-map', { center: [lat, lng], zoom });
+    state.singleMapTileLayer = createLeafletTileLayer(state.mapTileProvider).addTo(state.singleMap);
+    state.singleMap.on('click', async (ev) => {
+      if (!state.singleMapPickMode || !state.activeMapCustomerId) return;
+      await saveManualMapCoords(state.activeMapCustomerId, ev.latlng.lat, ev.latlng.lng);
+    });
+  } else {
+    state.singleMap.setView([lat, lng], zoom);
+  }
+
+  if (state.singleMapMarker) {
+    state.singleMap.removeLayer(state.singleMapMarker);
+    state.singleMapMarker = null;
+  }
+
+  if (hasCoords) {
+    state.singleMapMarker = window.L.marker([lat, lng], {
+      icon: createPinIcon(geo.precision, true),
+      draggable: state.singleMapPickMode,
+    })
+      .addTo(state.singleMap)
+      .bindPopup(
+        `<strong>${escapeHtml(c.company || c.name)}</strong><br/><span>${escapeHtml(c.address || geo.formatted_address || '')}</span>`
+      )
+      .openPopup();
+
+    state.singleMapMarker.on('dragend', async (ev) => {
+      const pos = ev.target.getLatLng();
+      await saveManualMapCoords(state.activeMapCustomerId, pos.lat, pos.lng);
+    });
+  }
+
+  setTimeout(() => state.singleMap?.invalidateSize?.(), 80);
+}
+
+async function saveManualMapCoords(customerId, lat, lng) {
+  try {
+    const res = await api(`/api/customers/${customerId}/location`, {
+      method: 'PUT',
+      body: { lat, lng },
+    });
+    state.singleMapPickMode = false;
+    $('map-modal-pick-btn').textContent = '📌 点击/拖拽图钉校准';
+    $('map-modal-pick-btn').classList.remove('btn-primary');
+    renderSingleCompanyMapModal(res);
+    showToast('已手动校准并保存该公司位置坐标', 'success');
+    if ($('tab-map')?.classList.contains('active')) loadMapCustomers({ focusCustomerId: customerId });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function openCustomerMapModal(customerId) {
+  const cid = Number(customerId);
+  state.activeMapCustomerId = cid;
+  state.singleMapPickMode = false;
+  if ($('map-modal-pick-btn')) {
+    $('map-modal-pick-btn').textContent = '📌 点击/拖拽图钉校准';
+    $('map-modal-pick-btn').classList.remove('btn-primary');
+  }
+  $('map-modal-banner').innerHTML = '正在根据公司地址解析位置坐标...';
+  $('map-modal')?.classList.remove('hidden');
+
+  try {
+    const payload = await api(`/api/customers/${cid}/location?resolve=1`);
+    renderSingleCompanyMapModal(payload);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function bindMapEvents() {
+  $('map-refresh-btn')?.addEventListener('click', () => loadMapCustomers());
+  $('map-batch-geocode-btn')?.addEventListener('click', runBatchGeocodeMap);
+  $('map-tile-select')?.addEventListener('change', (e) => applyMapTileProvider(e.target.value));
+  $('map-modal-tile-select')?.addEventListener('change', (e) => applyMapTileProvider(e.target.value));
+
+  ['map-filter-q', 'map-filter-country', 'map-filter-region', 'map-filter-intent', 'map-filter-precision'].forEach(
+    (id) => {
+      $(id)?.addEventListener(id === 'map-filter-q' ? 'input' : 'change', () => loadMapCustomers());
+    }
+  );
+  $('map-reset-filters-btn')?.addEventListener('click', () => {
+    ['map-filter-q', 'map-filter-country', 'map-filter-region', 'map-filter-intent', 'map-filter-precision'].forEach(
+      (id) => {
+        if ($(id)) $(id).value = '';
+      }
+    );
+    loadMapCustomers();
+  });
+
+  $('close-map-modal-btn')?.addEventListener('click', () => $('map-modal')?.classList.add('hidden'));
+  $('map-modal-done-btn')?.addEventListener('click', () => $('map-modal')?.classList.add('hidden'));
+
+  $('map-modal-regeocode-btn')?.addEventListener('click', async () => {
+    const cid = state.activeMapCustomerId;
+    if (!cid) return;
+    const query = $('map-modal-query')?.value.trim() || '';
+    const btn = $('map-modal-regeocode-btn');
+    btn.disabled = true;
+    btn.textContent = '定位中...';
+    try {
+      const res = await api(`/api/customers/${cid}/location/geocode`, {
+        method: 'POST',
+        body: { query },
+      });
+      renderSingleCompanyMapModal(res);
+      showToast('已更新公司地图定位', 'success');
+      if ($('tab-map')?.classList.contains('active')) loadMapCustomers({ focusCustomerId: cid });
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔎 按此地址定位';
+    }
+  });
+
+  $('map-modal-pick-btn')?.addEventListener('click', () => {
+    state.singleMapPickMode = !state.singleMapPickMode;
+    const btn = $('map-modal-pick-btn');
+    if (state.singleMapPickMode) {
+      btn.textContent = '✅ 请在地图点击或拖动图钉';
+      btn.classList.add('btn-primary');
+      if (state.singleMapMarker?.dragging) state.singleMapMarker.dragging.enable();
+      showToast('校准模式已开启：可点击地图任意处或拖动图钉保存精确位置', 'info');
+    } else {
+      btn.textContent = '📌 点击/拖拽图钉校准';
+      btn.classList.remove('btn-primary');
+      if (state.singleMapMarker?.dragging) state.singleMapMarker.dragging.disable();
+    }
+  });
+
+  $('map-modal-goto-world-btn')?.addEventListener('click', () => {
+    const cid = state.activeMapCustomerId;
+    $('map-modal')?.classList.add('hidden');
+    switchTab('map');
+    if (cid) {
+      setTimeout(() => loadMapCustomers({ focusCustomerId: cid }), 100);
+    }
+  });
+
+  $('map-modal-social-btn')?.addEventListener('click', () => {
+    const cid = state.activeMapCustomerId;
+    $('map-modal')?.classList.add('hidden');
+    if (cid) openSocialModal(cid);
+  });
+
+  $('map-modal-send-btn')?.addEventListener('click', () => {
+    const cid = state.activeMapCustomerId;
+    $('map-modal')?.classList.add('hidden');
+    if (cid) openComposeModal(cid);
   });
 }
 
